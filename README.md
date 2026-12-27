@@ -235,3 +235,4 @@ node scripts/test_commercial_configurator.mjs
 - [**Architecture & Math (`docs/guide/architecture.md`, `docs/guide/math-foundations.md`)**](./docs/guide/architecture.md) — Linear memory map, C-ABI, Dual-Ring SSA, Rvachev $R_\alpha$ blends, and Shewchuk exact predicates.
 - [**Edge SDK (`docs/guide/edge-sdk.md`) & ESP32-C3 OLED Example**](./docs/guide/esp32c3-oled-cad.md) — Freestanding C99/C++17 microcontroller CAD subset.
 - [**CDML v1.0 Spec (`docs/reference/cdml-spec.md`)**](./docs/reference/cdml-spec.md) · [**Solver Field ABI v1 (`docs/reference/solver-field-abi.md`)**](./docs/reference/solver-field-abi.md) · [**API Header (`abi/cad_kernel.h`)**](./abi/cad_kernel.h) · [**Roadmap (`ROADMAP.md`)**](./ROADMAP.md)
+- [**Support OpenCAD & Work With the Author (`docs/support.md`)**](https://hassaanmaqsood.github.io/opencad/support) — About the project, [sponsor tiers on Gumroad](https://hassaanmaqsood.gumroad.com/l/bncki), and engineering availability.

@@ -269,99 +269,227 @@ const portableHtml = `<!DOCTYPE html>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>OpenCAD Portable 3D CAD Studio (Offline)</title>
+  <title>OpenCAD Portable (Offline)</title>
   <style>
-    body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0c0f17; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #fff; }
-    #canvas-container { width: 100%; height: 100%; position: relative; }
+    :root {
+      --paper: #FFFFFF;
+      --surface: #F7F7F8;
+      --ink: #18181B;
+      --ink-2: #52525B;
+      --ink-3: #71717A;
+      --line: #E4E4E7;
+      --accent: #0C71E4;
+      --accent-deep: #0A50A8;
+      --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body, html {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: var(--paper); color: var(--ink); font-family: var(--mono);
+    }
+    #canvas-container { width: 100%; height: 100%; position: relative; background: var(--paper); cursor: grab; }
+    #canvas-container:active { cursor: grabbing; }
     #viewport-canvas { width: 100%; height: 100%; display: block; }
-    .hud { position: absolute; top: 16px; left: 16px; background: rgba(18, 22, 31, 0.9); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.12); padding: 12px 18px; border-radius: 8px; z-index: 10; box-shadow: 0 4px 20px rgba(0,0,0,0.5); }
-    .hud h1 { margin: 0; font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 8px; color: #38bdf8; }
-    .hud p { margin: 4px 0 0 0; font-size: 11px; color: #94a3b8; }
-    .sliders-panel { position: absolute; top: 16px; right: 16px; width: 240px; background: rgba(18, 22, 31, 0.9); backdrop-filter: blur(12px); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 8px; padding: 14px; z-index: 10; box-shadow: 0 4px 20px rgba(0,0,0,0.5); }
-    .slider-title { font-size: 12px; font-weight: 600; color: #cbd5e1; margin-bottom: 10px; display: flex; justify-content: space-between; }
+    .hud {
+      position: absolute; top: 18px; left: 18px; z-index: 10;
+      padding: 10px 14px; border-radius: 8px;
+      background: rgba(247, 247, 248, 0.92); backdrop-filter: blur(10px);
+      border: 1px solid var(--line); pointer-events: none;
+    }
+    .hud h1 { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: -0.01em; color: var(--ink); }
+    .hud p { margin: 3px 0 0 0; font-size: 10.5px; color: var(--ink-2); }
+    .sliders-panel {
+      position: absolute; top: 18px; right: 18px; width: 244px; z-index: 10;
+      padding: 14px; border-radius: 8px;
+      background: rgba(247, 247, 248, 0.94); backdrop-filter: blur(10px);
+      border: 1px solid var(--line);
+    }
+    .slider-title {
+      font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+      color: var(--ink); padding-bottom: 8px; margin-bottom: 10px;
+      border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center;
+    }
+    .slider-badge { font-size: 9.5px; color: var(--accent); font-weight: 600; }
     .slider-group { margin-bottom: 10px; }
-    .slider-label { font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; margin-bottom: 4px; }
-    .slider-input { width: 100%; accent-color: #0284c7; }
-    .btn-export { width: 100%; padding: 8px; background: #059669; color: #fff; border: none; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; margin-top: 8px; }
-    .btn-export:hover { background: #047857; }
-    .instructions { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); background: rgba(18, 22, 31, 0.85); backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; padding: 8px 16px; font-size: 11px; color: #94a3b8; pointer-events: none; z-index: 10; }
+    .slider-label { font-size: 11px; color: var(--ink-2); display: flex; justify-content: space-between; margin-bottom: 4px; }
+    .slider-label span:last-child { color: var(--ink); font-variant-numeric: tabular-nums; }
+    .slider-input { width: 100%; accent-color: var(--accent); cursor: pointer; }
+    .btn-row { display: flex; gap: 6px; margin-top: 10px; }
+    .btn-export {
+      flex: 1; padding: 8px 10px; border-radius: 6px; font-family: var(--mono);
+      font-size: 11px; font-weight: 600; cursor: pointer; border: 1px solid transparent;
+    }
+    .btn-primary { background: var(--accent); color: #FFFFFF; }
+    .btn-primary:hover { background: var(--accent-deep); }
+    .btn-secondary { background: var(--paper); color: var(--ink); border-color: var(--line); }
+    .btn-secondary:hover { border-color: var(--accent); color: var(--accent-deep); }
+    .telemetry {
+      position: absolute; bottom: 18px; right: 18px; z-index: 10;
+      text-align: right; font-size: 10.5px; color: var(--ink-2);
+      font-variant-numeric: tabular-nums; pointer-events: none; line-height: 1.5;
+    }
+    .instructions {
+      position: absolute; bottom: 18px; left: 18px; z-index: 10;
+      font-size: 10.5px; color: var(--ink-3); pointer-events: none;
+    }
   </style>
 </head>
 <body>
   <div class="hud">
-    <h1><span>📐</span> OpenCAD Portable (Offline Mode)</h1>
-    <p>100% Embedded B-Rep Kernel • Zero Network Calls</p>
+    <h1>OpenCAD Portable</h1>
+    <p>Embedded Zig/WASM kernel · Pure-CPU render · Zero network</p>
   </div>
 
   <div class="sliders-panel">
     <div class="slider-title">
-      <span>Parametric Dimensions</span>
-      <span style="font-size: 10px; color: #38bdf8;">LIVE</span>
+      <span>Parameters (mm)</span>
+      <span class="slider-badge" id="status-badge">BOOTING</span>
     </div>
     <div class="slider-group">
-      <div class="slider-label"><span>Width (X):</span><span id="val-width">2.0</span></div>
-      <input type="range" id="slider-width" class="slider-input" min="0.5" max="5.0" step="0.1" value="2.0">
+      <div class="slider-label"><span>Width (X)</span><span id="val-width">28</span></div>
+      <input type="range" id="slider-width" class="slider-input" min="8" max="60" step="1" value="28">
     </div>
     <div class="slider-group">
-      <div class="slider-label"><span>Height (Y):</span><span id="val-height">2.0</span></div>
-      <input type="range" id="slider-height" class="slider-input" min="0.5" max="5.0" step="0.1" value="2.0">
+      <div class="slider-label"><span>Depth (Y)</span><span id="val-height">20</span></div>
+      <input type="range" id="slider-height" class="slider-input" min="8" max="60" step="1" value="20">
     </div>
     <div class="slider-group">
-      <div class="slider-label"><span>Depth (Z):</span><span id="val-depth">2.0</span></div>
-      <input type="range" id="slider-depth" class="slider-input" min="0.5" max="5.0" step="0.1" value="2.0">
+      <div class="slider-label"><span>Height (Z)</span><span id="val-depth">14</span></div>
+      <input type="range" id="slider-depth" class="slider-input" min="4" max="40" step="1" value="14">
     </div>
-    <button class="btn-export" id="btn-export-step">📥 Export STEP (.step)</button>
-    <button class="btn-export" id="btn-export-stl" style="background: #2563eb; margin-top: 6px;">📥 Export STL (.stl)</button>
+    <div class="btn-row">
+      <button class="btn-export btn-primary" id="btn-export-step">STEP</button>
+      <button class="btn-export btn-secondary" id="btn-export-stl">STL</button>
+      <button class="btn-export btn-secondary" id="btn-export-png">PNG</button>
+    </div>
   </div>
 
-  <div class="instructions">
-    <b>Left Drag:</b> Orbit | <b>Right Drag:</b> Pan | <b>Scroll:</b> Zoom
-  </div>
+  <div class="instructions">Drag canvas to orbit · Release to refresh</div>
+  <div class="telemetry" id="telemetry">Loading WASM…</div>
 
   <div id="canvas-container">
     <canvas id="viewport-canvas"></canvas>
   </div>
 
   <script>
-    // Embedded WASM binary (base64)
     const WASM_B64 = "${wasmBase64}";
     const wasmBinary = Uint8Array.from(atob(WASM_B64), c => c.charCodeAt(0));
 
     let wasmInstance = null;
     let wasmMemory = null;
-    let canvas, gl;
+    let activeSolid = 0n;
+    let canvas, ctx;
+    let yaw = 0.785;
+    let pitch = 0.615;
+    let dragging = false;
+    let lastX = 0, lastY = 0;
+    let lastPngBytes = null;
+    let renderPending = false;
 
-    function createPortableBoxSolid() {
+    function buildActiveSolid() {
       const api = wasmInstance.exports;
       const w = parseFloat(document.getElementById('slider-width').value);
       const h = parseFloat(document.getElementById('slider-height').value);
       const d = parseFloat(document.getElementById('slider-depth').value);
-      const enc = new TextEncoder();
-      const xml = '<?xml version="1.0"?><cdml version="1.0" units="mm"><body><chart id="c"><vars><vec3 id="p0" x="0" y="0" z="0" fixed="true"/><vec3 id="e1" x="1" y="0" z="0" fixed="true"/><vec3 id="e2" x="0" y="1" z="0" fixed="true"/></vars></chart><sketch id="s" chart="c"><vars><point2d id="q0" u="0" v="0" fixed="true"/><point2d id="q1" u="' + w + '" v="0" fixed="true"/><point2d id="q2" u="' + w + '" v="' + h + '" fixed="true"/><point2d id="q3" u="0" v="' + h + '" fixed="true"/></vars><wire id="wo" closed="true" role="outer"><line p0="q0" p1="q1"/><line p0="q1" p1="q2"/><line p0="q2" p1="q3"/><line p0="q3" p1="q0"/></wire></sketch><brep id="b"><sweep id="sw" sketch="s" cap-ends="true"><trajectory><translate x="0" y="0" z-expr="' + d + ' * v"/></trajectory></sweep></brep></body><exports><tessellate target="b"/></exports></cdml>';
-      const raw = enc.encode(xml);
+      const hx = (w * 0.5).toFixed(2);
+      const hy = (h * 0.5).toFixed(2);
+      const xml = '<?xml version="1.0"?><cdml version="1.0" units="mm"><body>'
+        + '<chart id="c"><vars><vec3 id="p0" x="0" y="0" z="0" fixed="true"/><vec3 id="e1" x="1" y="0" z="0" fixed="true"/><vec3 id="e2" x="0" y="1" z="0" fixed="true"/></vars></chart>'
+        + '<sketch id="s" chart="c"><vars>'
+        + '<point2d id="q0" u="-' + hx + '" v="-' + hy + '" fixed="true"/>'
+        + '<point2d id="q1" u="' + hx + '" v="-' + hy + '" fixed="true"/>'
+        + '<point2d id="q2" u="' + hx + '" v="' + hy + '" fixed="true"/>'
+        + '<point2d id="q3" u="-' + hx + '" v="' + hy + '" fixed="true"/>'
+        + '</vars><wire id="wo" closed="true" role="outer">'
+        + '<line p0="q0" p1="q1"/><line p0="q1" p1="q2"/><line p0="q2" p1="q3"/><line p0="q3" p1="q0"/>'
+        + '</wire></sketch>'
+        + '<brep id="b"><sweep id="sw" sketch="s" cap-ends="true"><trajectory><translate x="0" y="0" z-expr="' + d + ' * v"/></trajectory></sweep></brep>'
+        + '</body><exports><tessellate target="b" chord-tol="0.05" angle-tol="0.1"/></exports></cdml>';
+      const raw = new TextEncoder().encode(xml);
       const ptr = 0x300000;
       new Uint8Array(wasmMemory.buffer, ptr, raw.length).set(raw);
-      api.kernel_init();
+      if (typeof api.cad_kernel_clear === 'function') api.cad_kernel_clear();
       const st = api.cdml_eval_document(ptr, raw.length);
       if (st !== 0) throw new Error('WASM eval error: ' + st);
-      return BigInt(api.cdml_get_active_solid());
+      activeSolid = BigInt(api.cdml_get_active_solid());
+      if (activeSolid !== 0n && api.get_positions_len() === 0) {
+        api.solid_tessellate(activeSolid, 0.05, 0.1);
+      }
+      return { w, h, d };
+    }
+
+    async function paintPreview(dims) {
+      if (!wasmInstance || activeSolid === 0n || !canvas || !ctx) return;
+      const t0 = performance.now();
+      const api = wasmInstance.exports;
+      const cssW = Math.max(320, Math.min(960, Math.floor(window.innerWidth * 0.8)));
+      const cssH = Math.max(240, Math.min(720, Math.floor(window.innerHeight * 0.8)));
+      const dx = Math.cos(pitch) * Math.cos(yaw);
+      const dy = Math.cos(pitch) * Math.sin(yaw);
+      const dz = Math.sin(pitch);
+      const rc = api.hlr_render_active_custom_image(dx, dy, dz, 0, 0, 1, cssW, cssH, 2, 0x1F, 0x07);
+      if (rc !== 0) return;
+      const ptr = api.get_render_ptr();
+      const len = api.get_render_len();
+      if (!ptr || len <= 0) return;
+      lastPngBytes = new Uint8Array(wasmMemory.buffer, ptr, len).slice();
+      const blob = new Blob([lastPngBytes], { type: 'image/png' });
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = Math.floor(window.innerWidth * dpr);
+        canvas.height = Math.floor(window.innerHeight * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+        const scale = Math.min((window.innerWidth * 0.72) / img.width, (window.innerHeight * 0.72) / img.height);
+        const dw = img.width * scale;
+        const dh = img.height * scale;
+        ctx.drawImage(img, (window.innerWidth - dw) * 0.5, (window.innerHeight - dh) * 0.5, dw, dh);
+        URL.revokeObjectURL(url);
+        const ms = (performance.now() - t0).toFixed(0);
+        const tris = Math.floor(api.get_indices_len() / 3);
+        const w = dims ? dims.w : document.getElementById('slider-width').value;
+        const h = dims ? dims.h : document.getElementById('slider-height').value;
+        const d = dims ? dims.d : document.getElementById('slider-depth').value;
+        document.getElementById('telemetry').innerHTML = w + ' × ' + h + ' × ' + d + ' mm<br/>' + tris + ' Tri · ' + ms + ' ms CPU PNG';
+        document.getElementById('status-badge').textContent = 'READY';
+        window.__portableRendered = true;
+      };
+      img.src = url;
+    }
+
+    function scheduleRender(rebuildSolid) {
+      if (renderPending) return;
+      renderPending = true;
+      requestAnimationFrame(() => {
+        renderPending = false;
+        const dims = rebuildSolid ? buildActiveSolid() : null;
+        void paintPreview(dims);
+      });
+    }
+
+    function triggerDownload(bytes, filename, mime) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      a.download = filename;
+      a.click();
     }
 
     async function init() {
       const mod = await WebAssembly.compile(wasmBinary);
-      wasmMemory = new WebAssembly.Memory({ initial: 128, maximum: 4096 });
+      wasmMemory = new WebAssembly.Memory({ initial: 128, maximum: 8192 });
       const res = await WebAssembly.instantiate(mod, {
         env: { memory: wasmMemory },
         opencad: { field_alloc: () => 0, field_eval_scalar: () => 0, field_eval_vec3: () => {}, cmd_write: () => {} }
       });
       wasmInstance = res;
-      console.log('[OpenCAD Portable] Initialized inlined WebAssembly kernel:', wasmInstance.exports);
+      wasmInstance.exports.kernel_init();
 
       canvas = document.getElementById('viewport-canvas');
-      canvas.width = window.innerWidth * window.devicePixelRatio;
-      canvas.height = window.innerHeight * window.devicePixelRatio;
+      ctx = canvas.getContext('2d');
 
-      // Update dimension displays
       const sWidth = document.getElementById('slider-width');
       const sHeight = document.getElementById('slider-height');
       const sDepth = document.getElementById('slider-depth');
@@ -370,50 +498,56 @@ const portableHtml = `<!DOCTYPE html>
         document.getElementById('val-width').textContent = sWidth.value;
         document.getElementById('val-height').textContent = sHeight.value;
         document.getElementById('val-depth').textContent = sDepth.value;
+        scheduleRender(true);
       }
-
       sWidth.addEventListener('input', updateDims);
       sHeight.addEventListener('input', updateDims);
       sDepth.addEventListener('input', updateDims);
 
+      canvas.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        canvas.setPointerCapture(e.pointerId);
+      });
+      canvas.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        yaw -= (e.clientX - lastX) * 0.01;
+        pitch = Math.max(-1.4, Math.min(1.4, pitch + (e.clientY - lastY) * 0.01));
+        lastX = e.clientX;
+        lastY = e.clientY;
+        scheduleRender(false);
+      });
+      canvas.addEventListener('pointerup', () => { dragging = false; });
+
       document.getElementById('btn-export-step').addEventListener('click', () => {
-        const w = sWidth.value, h = sHeight.value, d = sDepth.value;
-        const solidH = createPortableBoxSolid();
+        if (activeSolid === 0n) return;
         const api = wasmInstance.exports;
-        api.solid_export_step(solidH);
-        const ptr = api.get_step_ptr();
-        const len = api.get_step_len();
-        const bytes = new Uint8Array(wasmMemory.buffer, ptr, len).slice();
-        const blob = new Blob([bytes], { type: 'application/step' });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = "box_" + w + "x" + h + "x" + d + ".step";
-        a.click();
+        api.solid_export_step(activeSolid);
+        const bytes = new Uint8Array(wasmMemory.buffer, api.get_step_ptr(), api.get_step_len()).slice();
+        triggerDownload(bytes, 'box_' + sWidth.value + 'x' + sHeight.value + 'x' + sDepth.value + '.step', 'application/step');
       });
 
       document.getElementById('btn-export-stl').addEventListener('click', () => {
-        const w = sWidth.value, h = sHeight.value, d = sDepth.value;
-        const solidH = createPortableBoxSolid();
+        if (activeSolid === 0n) return;
         const api = wasmInstance.exports;
-        api.solid_export_stl(solidH, 1);
-        const ptr = api.get_stl_ptr();
-        const len = api.get_stl_len();
-        const bytes = new Uint8Array(wasmMemory.buffer, ptr, len).slice();
-        const blob = new Blob([bytes], { type: 'model/stl' });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = \`box_\${w}x\${h}x\${d}.stl\`;
-        a.click();
+        api.solid_export_stl(activeSolid, 1);
+        const bytes = new Uint8Array(wasmMemory.buffer, api.get_stl_ptr(), api.get_stl_len()).slice();
+        triggerDownload(bytes, 'box_' + sWidth.value + 'x' + sHeight.value + 'x' + sDepth.value + '.stl', 'model/stl');
       });
+
+      document.getElementById('btn-export-png').addEventListener('click', () => {
+        if (lastPngBytes) {
+          triggerDownload(lastPngBytes, 'box_' + sWidth.value + 'x' + sHeight.value + 'x' + sDepth.value + '.png', 'image/png');
+        }
+      });
+
+      const dims = buildActiveSolid();
+      await paintPreview(dims);
     }
 
     window.addEventListener('DOMContentLoaded', init);
-    window.addEventListener('resize', () => {
-      if (canvas) {
-        canvas.width = window.innerWidth * window.devicePixelRatio;
-        canvas.height = window.innerHeight * window.devicePixelRatio;
-      }
-    });
+    window.addEventListener('resize', () => { scheduleRender(false); });
   </script>
 </body>
 </html>`;

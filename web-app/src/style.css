@@ -737,7 +737,7 @@ html, body {
 /* High-Action Component Rule: Side Viewport Dock with Negative Space & Subtle Surface */
 .viewport-dock {
   position: absolute;
-  top: 50dvh;
+  top: 50%;
   transform: translate(0%, -50%);
   left: 18px;
   right: auto;
@@ -1063,6 +1063,13 @@ body.hide-code-toggle #viewport-container {
   .viewport-dock {
     left: 8px;
     right: auto;
+    gap: 4px;
+    padding: 6px 5px;
+  }
+
+  .viewport-dock .dock-btn {
+    width: 30px;
+    height: 30px;
   }
 
   .viewport-telemetry {
