@@ -6,14 +6,12 @@ import { tags } from '@lezer/highlight';
 import { CadViewer } from './renderer/viewer';
 import { CadWorkerBridge } from './worker/worker_bridge';
 import { LilController } from './ui/lil_controller';
-import { CaptureModal } from './ui/capture_modal';
+import { CaptureModal, type CadQuickExportKind } from './ui/capture_modal';
 import { SectionInspector } from './ui/section_inspector';
 import { getAssetUrl } from './utils/assets';
 import { autoFixCdml, createCdmlEditorExtensions } from './cdml_editor';
 import { resolveStudioSdkConfig } from './sdk/sdk_resolver';
-import { PipelineRail } from './ui/pipeline_rail';
 import { SurfaceProbePanel } from './ui/surface_probe';
-import { ExportBar, type ExportBarAction } from './ui/export_bar';
 
 declare global {
   interface Window {
@@ -265,7 +263,6 @@ async function initApp() {
   const statusIndicator = document.getElementById('status-indicator');
   const statusMessage = document.getElementById('status-message');
   const statusTiming = document.getElementById('status-timing');
-  const btnCollapse = document.getElementById('btn-collapse-pane');
   const btnExpand = document.getElementById('btn-expand-pane');
   const btnFix = document.getElementById('btn-fix-code');
   const btnReset = document.getElementById('btn-reset-code');
@@ -280,10 +277,14 @@ async function initApp() {
   const telemetryBuild = document.getElementById('telemetry-build');
   const telemetryBuildLabel = document.getElementById('telemetry-build-label');
   const telemetryBuildTime = document.getElementById('telemetry-build-time');
+  const pipeMemMode = document.getElementById('pipe-mem-mode');
+  const pipeEvalCount = document.getElementById('pipe-eval-count');
+  const pipeBudget = document.getElementById('pipe-budget');
+  const telemetryMassSep = document.getElementById('telemetry-mass-sep');
+  const telemetryMass = document.getElementById('telemetry-mass');
   const statTriangles = document.getElementById('stat-triangles');
   const statVertices = document.getElementById('stat-vertices');
   const fpsVal = document.getElementById('fps-val');
-  const brandMark = document.getElementById('brand-mark');
 
   // Diagnostics Drawer Elements
   const diagnosticDrawer = document.getElementById('diagnostic-drawer');
@@ -300,10 +301,6 @@ async function initApp() {
   const diagRawContent = document.getElementById('diag-raw-content');
 
   let lastDiagnosticPayload: string = '';
-
-  if (brandMark) {
-    brandMark.innerHTML = renderControlMarkSvg(20, 'nominal');
-  }
 
   // Embed & URL Toggle Mode handling
   if (isEmbed) {
@@ -325,18 +322,41 @@ async function initApp() {
   }
 
   let sectionInspector: SectionInspector | null = null;
-  let pipelineRail: PipelineRail | null = null;
   let surfaceProbe: SurfaceProbePanel | null = null;
-  let exportBar: ExportBar | null = null;
+  let captureModal: CaptureModal | null = null;
   let activeCanaryState = runCanary;
   let activeFieldUploads: Array<{ slot: number; data: Float32Array; grid: [number, number, number]; bbox?: [number, number, number, number, number, number] }> | undefined = undefined;
   let activeMemoryMode: 'SAB' | 'Single' = window.crossOriginIsolated ? 'SAB' : 'Single';
 
-  if (viewportContainer) {
-    pipelineRail = new PipelineRail(viewportContainer);
-    pipelineRail.setHidden(isEmbed);
-    pipelineRail.update({ stage: 'INIT', memoryMode: activeMemoryMode, evalCount: 0 });
-  }
+  const updateRuntimeTelemetry = (opts: {
+    stage?: 'INIT' | 'CDML' | 'EXPORTS' | 'CLEAR';
+    memoryMode?: 'SAB' | 'Single';
+    evalCount?: number;
+    fuelUsed?: number;
+    fuelLimit?: number;
+    budgetClamped?: boolean;
+  }) => {
+    if (opts.memoryMode) {
+      activeMemoryMode = opts.memoryMode;
+      if (pipeMemMode) {
+        pipeMemMode.textContent = opts.memoryMode;
+        pipeMemMode.classList.toggle('is-sab', opts.memoryMode === 'SAB');
+      }
+    }
+    if (opts.evalCount !== undefined && pipeEvalCount) {
+      pipeEvalCount.textContent = `evals: ${opts.evalCount}`;
+    }
+    if (pipeBudget && opts.fuelLimit !== undefined && opts.fuelLimit > 0) {
+      const pct = Math.min(100, Math.round(((opts.fuelUsed ?? 0) / opts.fuelLimit) * 100));
+      pipeBudget.textContent = `${opts.budgetClamped ? 'Clamped · ' : ''}Fuel ${pct}%`;
+      pipeBudget.classList.toggle('is-warn', Boolean(opts.budgetClamped || pct >= 85));
+    }
+    if (telemetryBuild && opts.stage) {
+      telemetryBuild.title = `Pipeline stage: ${opts.stage} · INIT → CDML → EXPORTS → CLEAR`;
+    }
+  };
+
+  updateRuntimeTelemetry({ stage: 'INIT', memoryMode: activeMemoryMode, evalCount: 0 });
 
   // Boot URL-loaded SDK in Worker (canonical Stage 1: initialize)
   const initInfo = await bridge.initSdk({
@@ -345,12 +365,10 @@ async function initApp() {
     wasmSingleUrl: resolvedSdk.wasmSingleUrl,
     canaryUrl: getAssetUrl('ext_field_canary.wasm'),
   });
-  activeMemoryMode = initInfo.memoryMode;
-  pipelineRail?.update({
+  updateRuntimeTelemetry({
     stage: 'INIT',
-    memoryMode: activeMemoryMode,
+    memoryMode: initInfo.memoryMode,
     evalCount: initInfo.evalCount,
-    elapsedMs: initInfo.elapsedMs,
   });
 
   // Setup ResizeObserver on viewportContainer to keep 60 FPS and 0 aspect distortion
@@ -387,7 +405,6 @@ async function initApp() {
     (window as any).__cadBusy = true;
     if (statusIndicator) statusIndicator.className = 'status-dot status-busy';
     if (statusMessage) statusMessage.textContent = label;
-    if (brandMark) brandMark.innerHTML = renderControlMarkSvg(20, 'caution');
     if (telemetryBuild) {
       telemetryBuild.classList.remove('is-error');
       telemetryBuild.classList.add('is-building');
@@ -449,7 +466,6 @@ async function initApp() {
         if (res && res.status === 0) {
           if (statusIndicator) statusIndicator.className = 'status-dot status-ok';
           if (statusMessage) statusMessage.textContent = 'Ready (CDML Valid)';
-          if (brandMark) brandMark.innerHTML = renderControlMarkSvg(20, 'nominal');
           if (res.mesh) {
             viewer.meshManager.updateFromCdmlMesh(res.mesh);
             updateTelemetry(res.probes);
@@ -479,11 +495,13 @@ async function initApp() {
   };
 
   if (shouldShowGui) {
+    const startCollapsed = window.innerWidth < 768;
     lilController = new LilController(viewportContainer || document.body, {
       title: 'Model Parameters',
       vars: varsFilter,
       probes: probesFilter,
       exports: exportsFilter,
+      defaultCollapsed: startCollapsed,
       onParamChange: (varId: string, val: number) => {
         pendingParamUpdates.set(varId, val);
         if (paramBuildInFlight) {
@@ -523,7 +541,6 @@ async function initApp() {
   const renderDiagnosticError = (statusCode: number, diagnostic: string) => {
     // Fault tolerant: display structured element_id + fix_hint without disturbing previous Three.js mesh
     if (statusIndicator) statusIndicator.className = 'status-dot status-err';
-    if (brandMark) brandMark.innerHTML = renderControlMarkSvg(20, 'fault');
 
     lastDiagnosticPayload = diagnostic;
     let parsed: any = {};
@@ -646,35 +663,44 @@ async function initApp() {
     }
   };
 
-  const formatConstraintsSummary = (telemetry: any): { assertsText: string; solverText: string } | undefined => {
+  const formatConstraintsSummary = (telemetry: any): { assertsText: string; solverText: string; hasWarning: boolean } | undefined => {
     if (!telemetry) return undefined;
     const asserts: Array<{ id: string; ok: boolean }> = Array.isArray(telemetry.asserts) ? telemetry.asserts : [];
     const passed = asserts.filter((a) => a.ok).length;
+    const failed = asserts.length - passed;
     const assertsText = asserts.length > 0 ? `${passed}/${asserts.length} OK` : 'None';
     const sv = telemetry.solver;
     const solverText = sv && sv.params > 0 ? `DOF ${sv.dof} · rank ${sv.rank}` : 'Idle';
-    return { assertsText, solverText };
+    return { assertsText, solverText, hasWarning: failed > 0 || Boolean(telemetry.budget_clamped) };
   };
 
-  const applyPipelineTelemetry = (res: any, stage: 'CDML' | 'EXPORTS' | 'CLEAR', elapsedMs?: number) => {
+  const applyPipelineTelemetry = (res: any, stage: 'CDML' | 'EXPORTS' | 'CLEAR', _elapsedMs?: number) => {
     if (res?.memoryMode) {
-      activeMemoryMode = res.memoryMode;
       sectionInspector?.setMemoryMode(res.memoryMode);
     }
     const tel = res?.telemetry;
-    pipelineRail?.update({
+    updateRuntimeTelemetry({
       stage,
-      elapsedMs: elapsedMs ?? res?.elapsedMs,
-      memoryMode: activeMemoryMode,
+      memoryMode: res?.memoryMode ?? activeMemoryMode,
       evalCount: res?.evalCount,
       fuelUsed: tel?.fuel_used,
       fuelLimit: tel?.fuel_limit,
-      triangleCount: tel?.triangle_count,
-      maxOutputTriangles: tel?.max_output_triangles,
       budgetClamped: tel?.budget_clamped,
     });
     if (res?.materials) {
-      exportBar?.setMass(res.materials.mass_g, res.materials.active_material);
+      const m = res.materials;
+      captureModal?.setMass(m.mass_g, m.active_material);
+      if (telemetryMass && telemetryMassSep) {
+        if (typeof m.mass_g === 'number' && Number.isFinite(m.mass_g)) {
+          const mat = m.active_material ? ` (${m.active_material})` : '';
+          telemetryMass.textContent = `${m.mass_g.toFixed(1)} g${mat}`;
+          telemetryMass.style.display = 'inline';
+          telemetryMassSep.style.display = 'inline';
+        } else {
+          telemetryMass.style.display = 'none';
+          telemetryMassSep.style.display = 'none';
+        }
+      }
     }
     if (res?.probes) {
       sectionInspector?.setProbes(res.probes);
@@ -710,7 +736,6 @@ async function initApp() {
           } catch {}
         }
         if (statusMessage) statusMessage.textContent = `Ready (CDML Valid)${noticeSuffix}`;
-        if (brandMark) brandMark.innerHTML = renderControlMarkSvg(20, noticeSuffix ? 'caution' : 'nominal');
         if (btnToggleDiag) btnToggleDiag.style.display = 'none';
         if (diagnosticDrawer) diagnosticDrawer.style.display = 'none';
 
@@ -774,7 +799,6 @@ async function initApp() {
       endBuildFeedback(false, performance.now() - t0, 'Error');
       if (statusIndicator) statusIndicator.className = 'status-dot status-err';
       if (statusMessage) statusMessage.textContent = err.message || 'Evaluation error';
-      if (brandMark) brandMark.innerHTML = renderControlMarkSvg(20, 'fault');
       if (btnToggleDiag) btnToggleDiag.style.display = 'inline-block';
       return { status: -1, diagnostic: err.message, mesh: null, vars: [], probes: {}, exports: [] };
     }
@@ -837,16 +861,48 @@ async function initApp() {
     });
   }
 
-  const captureModal = new CaptureModal({
+  const handleCadQuickExport = async (action: CadQuickExportKind) => {
+    if (action === 'step') {
+      const s = await bridge.exportCDMLStep();
+      if (s) downloadFile(s, 'model.step', 'text/plain');
+    } else if (action === 'stl') {
+      const s = await bridge.exportCDMLStl();
+      if (s.length > 0) downloadFile(s, 'model.stl', 'application/octet-stream');
+    } else if (action === 'section' || action === 'cutaway') {
+      const plane = sectionInspector?.getActivePlane() ?? {
+        origin: [0, 0, 0] as [number, number, number],
+        normal: [0, 0, 1] as [number, number, number],
+        hatchSpacing: 2.0,
+        hatchAngle: 45,
+        background: true,
+      };
+      const png = await bridge.renderCDMLSectionImage({
+        mode: action === 'cutaway' ? 'cutaway3d' : '2d',
+        ...plane,
+        width: 1024,
+        height: 768,
+      });
+      if (png.length > 0) downloadFile(png, `model-${action}.png`, 'image/png');
+    }
+    const ec = await bridge.getEvalCount();
+    updateRuntimeTelemetry({
+      stage: 'EXPORTS',
+      memoryMode: ec.memoryMode,
+      evalCount: ec.evalCount,
+    });
+  };
+
+  captureModal = new CaptureModal({
     viewer,
     bridge,
     onDownload: (content, filename, mime) => downloadFile(content, filename, mime),
+    onCadExport: (kind) => handleCadQuickExport(kind),
   });
 
-  // Viewport Capture & Technical Export Modal (PNG / SVG / DXF)
+  // Viewport Capture & Technical Export Modal (PNG / SVG / DXF / STEP / STL / Section)
   if (btnScreenshot) {
     btnScreenshot.addEventListener('click', () => {
-      captureModal.open();
+      captureModal?.open();
     });
   }
 
@@ -904,54 +960,6 @@ async function initApp() {
           cdmlEditor.value += `\n<!-- ${snippet} -->`;
         }
       });
-
-      const handleExportBar = async (action: ExportBarAction) => {
-        const t0 = performance.now();
-        try {
-          if (action === 'step') {
-            const s = await bridge.exportCDMLStep();
-            if (s) downloadFile(s, 'model.step', 'text/plain');
-          } else if (action === 'stl') {
-            const s = await bridge.exportCDMLStl();
-            if (s.length > 0) downloadFile(s, 'model.stl', 'application/octet-stream');
-          } else if (action === 'png') {
-            const p = await bridge.renderCDMLImage({ format: 'png', viewPreset: 'iso' });
-            if (p.length > 0) downloadFile(p, 'model.png', 'image/png');
-          } else if (action === 'svg') {
-            const s = await bridge.exportCDMLSvg('iso', 0, true);
-            if (s) downloadFile(s, 'model.svg', 'image/svg+xml');
-          } else if (action === 'dxf') {
-            const s = await bridge.exportCDMLDxf('iso', 0, true);
-            if (s) downloadFile(s, 'model.dxf', 'application/dxf');
-          } else if (action === 'section' || action === 'cutaway') {
-            const plane = sectionInspector?.getActivePlane() ?? {
-              origin: [0, 0, 0] as [number, number, number],
-              normal: [0, 0, 1] as [number, number, number],
-              hatchSpacing: 2.0,
-              hatchAngle: 45,
-              background: true,
-            };
-            const png = await bridge.renderCDMLSectionImage({
-              mode: action === 'cutaway' ? 'cutaway3d' : '2d',
-              ...plane,
-              width: 1024,
-              height: 768,
-            });
-            if (png.length > 0) downloadFile(png, `model-${action}.png`, 'image/png');
-          }
-          const ec = await bridge.getEvalCount();
-          pipelineRail?.update({
-            stage: 'EXPORTS',
-            elapsedMs: performance.now() - t0,
-            memoryMode: ec.memoryMode,
-            evalCount: ec.evalCount,
-          });
-        } catch (err) {
-          console.error('Export bar action failed:', action, err);
-        }
-      };
-
-      exportBar = new ExportBar(viewportContainer, (a) => void handleExportBar(a));
     }
 
     // Differential Surface & Topology Probe (strictly on click, never mousemove)
@@ -1119,12 +1127,6 @@ async function initApp() {
     }
     viewer.handleResize();
   };
-
-  if (btnCollapse && codePane) {
-    btnCollapse.addEventListener('click', () => {
-      setCodePaneCollapsed(true);
-    });
-  }
 
   if (btnExpand && codePane && !disableCodeToggle) {
     btnExpand.addEventListener('click', () => {

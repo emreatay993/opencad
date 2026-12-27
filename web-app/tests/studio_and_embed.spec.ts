@@ -732,17 +732,26 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     const evalAfter = await page.evaluate(async () => (await (window as any).__cadBridge.getEvalCount()).evalCount);
     expect(evalAfter).toBe(evalBefore);
     await expect(page.locator('[data-testid="pipeline-eval-count"]')).toContainText(`evals: ${evalBefore}`);
+
+    // Unified Capture & Export modal exposes STEP, STL, 2D Section, and Cutaway chips
+    await page.locator('[data-testid="btn-screenshot"]').click();
+    await expect(page.locator('[data-testid="capture-modal"]')).toBeVisible();
+    await expect(page.locator('[data-testid="cap-export-step"]')).toBeVisible();
+    await expect(page.locator('[data-testid="cap-export-cutaway"]')).toBeVisible();
+    await page.keyboard.press('Escape');
   });
 
   test('Responsive Zero-Overflow (1280x800, 390x844) and Embed Cleanliness', async ({ page }) => {
-    // Desktop
+    // Desktop: floating-island layout without full-width top/bottom chrome bars
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/');
     await page.waitForFunction(() => (window as any).__cadViewer?.meshManager?.getTriangleCount() > 0, { timeout: 20000 });
     let overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     expect(overflow).toBe(false);
-    await expect(page.locator('[data-testid="pipeline-rail"]')).toBeVisible();
-    await expect(page.locator('[data-testid="export-bar"]')).toBeVisible();
+    await expect(page.locator('#pipeline-rail')).toHaveCount(0);
+    await expect(page.locator('#export-bar')).toHaveCount(0);
+    await expect(page.locator('#viewport-dock')).toBeVisible();
+    await expect(page.locator('[data-testid="viewport-telemetry"]')).toBeVisible();
     await expect(page.locator('[data-testid="surface-probe"]')).toBeHidden();
     await expect(page.locator('#section-inspector-panel')).toBeHidden();
 
@@ -758,8 +767,10 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/?embed=true');
     await page.waitForFunction(() => (window as any).__cadViewer?.meshManager?.getTriangleCount() > 0, { timeout: 20000 });
-    await expect(page.locator('[data-testid="pipeline-rail"]')).toBeHidden();
-    await expect(page.locator('[data-testid="export-bar"]')).toBeHidden();
+    await expect(page.locator('#pipeline-rail')).toHaveCount(0);
+    await expect(page.locator('#export-bar')).toHaveCount(0);
+    await expect(page.locator('[data-testid="viewport-stats"]')).toBeHidden();
+    await expect(page.locator('[data-testid="telemetry-runtime"]')).toBeHidden();
     await expect(page.locator('[data-testid="surface-probe"]')).toBeHidden();
     await expect(page.locator('#code-pane')).toBeHidden();
   });

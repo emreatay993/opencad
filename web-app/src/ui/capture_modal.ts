@@ -3,6 +3,7 @@ import { CadWorkerBridge } from '../worker/worker_bridge';
 
 export type CaptureFormat = 'png' | 'svg' | 'dxf';
 export type CaptureView = 'current' | 'iso' | 'front' | 'top' | 'right';
+export type CadQuickExportKind = 'step' | 'stl' | 'section' | 'cutaway';
 
 export interface CaptureOptionsState {
   format: CaptureFormat;
@@ -24,11 +25,13 @@ export class CaptureModal {
   private viewer: CadViewer;
   private bridge: CadWorkerBridge;
   private onDownload: (content: string | Uint8Array, filename: string, mime: string) => void;
+  private onCadExport?: (kind: CadQuickExportKind) => Promise<void>;
 
   private backdropEl: HTMLDivElement;
   private modalEl: HTMLDivElement;
   private previewStageEl: HTMLDivElement;
   private statusEl: HTMLDivElement;
+  private massReadoutEl: HTMLDivElement;
   private copySvgBtn: HTMLButtonElement;
   private downloadBtn: HTMLButtonElement;
   private shadedWrapEl: HTMLLabelElement;
@@ -54,10 +57,12 @@ export class CaptureModal {
     viewer: CadViewer;
     bridge: CadWorkerBridge;
     onDownload: (content: string | Uint8Array, filename: string, mime: string) => void;
+    onCadExport?: (kind: CadQuickExportKind) => Promise<void>;
   }) {
     this.viewer = options.viewer;
     this.bridge = options.bridge;
     this.onDownload = options.onDownload;
+    this.onCadExport = options.onCadExport;
 
     this.backdropEl = document.createElement('div');
     this.backdropEl.id = 'capture-modal-backdrop';
@@ -111,9 +116,21 @@ export class CaptureModal {
             </div>
           </div>
           <div id="cap-status-line" class="section-sdf-readout">Ready</div>
-          <div class="capture-action-row" style="margin-top:auto;">
+          <div class="capture-action-row">
             <button type="button" id="cap-copy-svg" class="lil-action-btn" style="display:none;">Copy SVG</button>
             <button type="button" id="cap-download-btn" class="lil-action-btn capture-primary-btn" data-testid="cap-download-btn">Download PNG</button>
+          </div>
+          <div class="capture-cad-section">
+            <div class="capture-field-label-row">
+              <span class="capture-field-label">CAD &amp; Section Exports</span>
+              <span id="cap-mass-readout" class="capture-mass-readout" style="display:none;"></span>
+            </div>
+            <div class="capture-cad-row">
+              <button type="button" class="capture-cad-chip" data-cad-export="step" data-testid="cap-export-step">STEP</button>
+              <button type="button" class="capture-cad-chip" data-cad-export="stl" data-testid="cap-export-stl">STL</button>
+              <button type="button" class="capture-cad-chip" data-cad-export="section" data-testid="cap-export-section">2D Section</button>
+              <button type="button" class="capture-cad-chip" data-cad-export="cutaway" data-testid="cap-export-cutaway">Cutaway</button>
+            </div>
           </div>
         </div>
       </div>
@@ -124,9 +141,23 @@ export class CaptureModal {
 
     this.previewStageEl = this.modalEl.querySelector('#cap-preview-stage') as HTMLDivElement;
     this.statusEl = this.modalEl.querySelector('#cap-status-line') as HTMLDivElement;
+    this.massReadoutEl = this.modalEl.querySelector('#cap-mass-readout') as HTMLDivElement;
     this.copySvgBtn = this.modalEl.querySelector('#cap-copy-svg') as HTMLButtonElement;
     this.downloadBtn = this.modalEl.querySelector('#cap-download-btn') as HTMLButtonElement;
     this.shadedWrapEl = this.modalEl.querySelector('#cap-shaded-wrap') as HTMLLabelElement;
+
+    this.modalEl.querySelectorAll('[data-cad-export]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const kind = btn.getAttribute('data-cad-export') as CadQuickExportKind;
+        if (!kind || !this.onCadExport) return;
+        this.statusEl.textContent = `Exporting ${kind.toUpperCase()}…`;
+        void this.onCadExport(kind).then(() => {
+          this.statusEl.textContent = `Downloaded ${kind.toUpperCase()}`;
+        }).catch(() => {
+          this.statusEl.textContent = `Export failed (${kind.toUpperCase()})`;
+        });
+      });
+    });
 
     this.backdropEl.addEventListener('click', (e) => {
       if (e.target === this.backdropEl) this.close();
@@ -189,6 +220,17 @@ export class CaptureModal {
     this.isOpen = false;
     this.backdropEl.classList.remove('open');
     this.revokePreviewUrl();
+  }
+
+  public setMass(massG: number | null | undefined, materialName?: string | null): void {
+    if (typeof massG === 'number' && Number.isFinite(massG)) {
+      const mat = materialName ? ` (${materialName})` : '';
+      this.massReadoutEl.textContent = `Mass: ${massG.toFixed(1)} g${mat}`;
+      this.massReadoutEl.style.display = 'inline';
+    } else {
+      this.massReadoutEl.textContent = '';
+      this.massReadoutEl.style.display = 'none';
+    }
   }
 
   private setFormat(fmt: CaptureFormat): void {

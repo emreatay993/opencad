@@ -31,8 +31,9 @@ export interface LilControllerConfig {
   actions?: string[];
   params?: Record<string, number | boolean | string | LilParamDef>;
   telemetry?: Record<string, string | number>;
-  constraintsSummary?: { assertsText: string; solverText: string };
+  constraintsSummary?: { assertsText: string; solverText: string; hasWarning?: boolean };
   probeValues?: Record<string, number | string>;
+  defaultCollapsed?: boolean;
   onParamChange?: (name: string, value: any) => void;
   onLensToggle?: (lensId: string, active: boolean) => void;
   onAction?: (actionId: string) => void;
@@ -45,6 +46,7 @@ export class LilController {
   private params: Record<string, any> = {};
   private probeState: Record<string, any> = {};
   private paramControllers: Record<string, any> = {};
+  private isCollapsed = false;
 
   constructor(parent: HTMLElement | string, config: LilControllerConfig = {}) {
     this.container = typeof parent === 'string'
@@ -57,6 +59,7 @@ export class LilController {
       gui: true,
       ...config,
     };
+    this.isCollapsed = Boolean(this.config.defaultCollapsed);
 
     if (this.config.params) {
       for (const [k, v] of Object.entries(this.config.params)) {
@@ -84,7 +87,11 @@ export class LilController {
       title: this.config.title || 'OpenCAD Controller',
       autoPlace: false,
     });
-    this.gui.open();
+    if (this.isCollapsed) {
+      this.gui.close();
+    } else {
+      this.gui.open();
+    }
 
     // Ensure DOM test-ids and custom styles match OpenCAD specifications
     this.gui.domElement.setAttribute('data-testid', 'lil-controller');
@@ -180,14 +187,18 @@ export class LilController {
       }
     }
 
-    // 3b. Constraints & QR Solver Folder (read-only)
+    // 3b. Constraints & QR Solver Folder (collapsed by default unless warning/failure)
     if (this.config.constraintsSummary) {
       const cState = {
         asserts: this.config.constraintsSummary.assertsText,
         solver: this.config.constraintsSummary.solverText,
       };
       const cFolder = this.gui.addFolder('Constraints & Solver');
-      cFolder.open();
+      if (this.config.constraintsSummary.hasWarning) {
+        cFolder.open();
+      } else {
+        cFolder.close();
+      }
       cFolder.domElement.setAttribute('data-testid', 'lil-folder-constraints');
       cFolder.add(cState, 'asserts').name('Asserts').disable();
       cFolder.add(cState, 'solver').name('QR Solver').disable();
@@ -251,11 +262,21 @@ export class LilController {
     }
   }
 
-  public updateConstraintsSummary(summary: { assertsText: string; solverText: string }): void {
+  public updateConstraintsSummary(summary: { assertsText: string; solverText: string; hasWarning?: boolean }): void {
     this.config.constraintsSummary = summary;
     if (this.gui) {
       this.buildGui();
     }
+  }
+
+  public collapse(): void {
+    this.isCollapsed = true;
+    if (this.gui) this.gui.close();
+  }
+
+  public expand(): void {
+    this.isCollapsed = false;
+    if (this.gui) this.gui.open();
   }
 
   public updateTelemetry(telemetry: Record<string, string | number>): void {
