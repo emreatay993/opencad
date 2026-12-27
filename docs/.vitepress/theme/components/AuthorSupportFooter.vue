@@ -13,8 +13,8 @@ const showFooter = computed(() => route.path.includes('/announcements/'));
     </p>
     <div class="author-support-links">
       <a href="https://hassaanmaqsood.gumroad.com/l/bncki" target="_blank" rel="noopener">Support on Gumroad</a>
-      <a :href="withBase('/sponsor')">Kernel Backer</a>
-      <a :href="withBase('/work-with-me')">Work With Me</a>
+      <a :href="withBase('/support#sponsor')">Support &amp; Tiers</a>
+      <a :href="withBase('/support#work-with-me')">Work With Hassaan</a>
     </div>
   </footer>
 </template>

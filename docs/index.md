@@ -48,3 +48,18 @@ features:
     <img src="/assets/math/collab-feascript-loop.svg" alt="FEAScript x OpenCAD Closed-Loop Thermal Architecture" />
   </div>
 </div>
+
+<div class="support-feature-card">
+  <div class="support-copy">
+    <div class="collab-eyebrow">INDEPENDENT OPEN SOURCE · APACHE-2.0</div>
+    <h2 class="collab-title">Support OpenCAD or Work With the Author</h2>
+    <p class="collab-desc">
+      OpenCAD is built and maintained independently by Hassaan Maqsood. You can back kernel development on Gumroad or collaborate on custom CAD, configurator, or simulation systems.
+    </p>
+  </div>
+  <div class="support-actions vp-raw">
+    <a class="collab-btn-primary" href="/opencad/support#sponsor">Sponsor on Gumroad →</a>
+    <a class="collab-btn-secondary" href="/opencad/support#work-with-me">Work With Hassaan →</a>
+    <a class="support-text-link" href="/opencad/support">About Project &amp; Author →</a>
+  </div>
+</div>
