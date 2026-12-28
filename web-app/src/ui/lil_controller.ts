@@ -23,6 +23,7 @@ export interface LilControllerConfig {
   gui?: boolean;
   title?: string;
   sliders?: boolean;
+  onlyVars?: boolean;
   vars?: string[];
   probes?: string[];
   exports?: string[];
@@ -117,9 +118,12 @@ export class LilController {
     }
 
     if (showSliders && paramEntries.length > 0) {
-      const paramFolder = this.gui.addFolder('Parameters');
-      paramFolder.open();
-      paramFolder.domElement.setAttribute('data-testid', 'lil-folder-parameters');
+      // In Studio `onlyVars` mode, attach sliders directly to the compact floating card without nested folder chrome
+      const targetParent = this.config.onlyVars ? this.gui : this.gui.addFolder('Parameters');
+      if (!this.config.onlyVars) {
+        targetParent.open();
+        targetParent.domElement.setAttribute('data-testid', 'lil-folder-parameters');
+      }
 
       for (const [key, rawVal] of paramEntries) {
         const def: LilParamDef = typeof rawVal === 'object' && rawVal !== null && 'value' in rawVal
@@ -133,7 +137,7 @@ export class LilController {
         const max = def.max ?? (Number(val) > 100 ? Number(val) * 2 : (Number(val) === 0 ? 100 : Number(val) * 2));
         const step = def.step ?? (max - min <= 10 ? 0.1 : 1);
 
-        const ctrl = paramFolder.add(this.params, key, min, max, step);
+        const ctrl = targetParent.add(this.params, key, min, max, step);
         ctrl.name(def.label || key);
         ctrl.domElement.setAttribute('data-testid', `lil-param-${key}`);
 
@@ -154,6 +158,10 @@ export class LilController {
 
         this.paramControllers[key] = ctrl;
       }
+    }
+
+    if (this.config.onlyVars) {
+      return;
     }
 
     // 2. Probes Live Monitors Folder

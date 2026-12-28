@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 
 test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () => {
 
-  test('Desktop Responsive Flex Layout: side-by-side flex-direction row and 60-FPS resize collapse', async ({ page }) => {
+  test('Desktop Responsive Flex Layout: full-bleed resting viewport, <=5 dock icons, on-click Code + Run/Cancel', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/');
 
@@ -10,24 +10,23 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     await expect(page.locator('#cad-canvas')).toBeVisible();
     await page.waitForFunction(() => !!(window as any).__cadViewer && !!(window as any).__cadBridge);
 
-    // 1. Verify desktop horizontal row layout
+    // 1. Verify desktop horizontal row layout & resting full-bleed 3D canvas (code pane closed by default)
     const appContainer = page.locator('#app-container');
     const flexDir = await appContainer.evaluate((el) => window.getComputedStyle(el).flexDirection);
     expect(flexDir).toBe('row');
 
-    // 2. Both Code Pane and Viewport are visible side-by-side
     const codePane = page.locator('#code-pane');
-    await expect(codePane).toBeVisible();
+    await expect(codePane).toHaveClass(/collapsed/);
     const viewportContainer = page.locator('#viewport-container');
     await expect(viewportContainer).toBeVisible();
+    const initialVpBox = await viewportContainer.boundingBox();
+    expect(initialVpBox!.width).toBeGreaterThanOrEqual(1270);
 
-    const codeBox = await codePane.boundingBox();
-    expect(codeBox).not.toBeNull();
-    expect(codeBox!.width).toBeGreaterThanOrEqual(260);
-
-    const viewportBox = await viewportContainer.boundingBox();
-    expect(viewportBox).not.toBeNull();
-    expect(viewportBox!.width).toBeGreaterThan(600);
+    // 2. Left dock has strictly <= 5 icons; Top-Right vars button starts collapsed
+    const dockButtons = page.locator('#viewport-dock .dock-btn');
+    expect(await dockButtons.count()).toBeLessThanOrEqual(5);
+    await expect(page.locator('[data-testid="btn-toggle-gui"]')).toBeVisible();
+    await expect(page.locator('.lil-gui').first()).toBeHidden();
 
     // 3. Wait for initial CDML model to render
     await page.waitForFunction(() => {
@@ -39,29 +38,28 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     const initialTriangles = await page.evaluate(() => (window as any).__cadViewer.meshManager.getTriangleCount());
     expect(initialTriangles).toBeGreaterThan(0);
 
-    // 4. Collapse Code Pane via code toggle button in dock
+    // 4. Open Code Pane via Code icon in dock (side-by-side split with Run & Cancel)
     const codeToggleBtn = page.locator('[data-testid="expand-toggle"]');
     await expect(codeToggleBtn).toBeVisible();
     await codeToggleBtn.click();
 
-    // Verify Code Pane is collapsed
-    await expect(codePane).toHaveClass(/collapsed/);
-    const collapsedCodeBox = await codePane.boundingBox();
-    expect(collapsedCodeBox === null || collapsedCodeBox.width === 0).toBe(true);
+    await expect(codePane).not.toHaveClass(/collapsed/);
+    await expect(codePane).toBeVisible();
+    await expect(page.locator('[data-testid="btn-run-code"]')).toBeVisible();
+    await expect(page.locator('[data-testid="btn-cancel-code"]')).toBeVisible();
 
-    // Viewport expands to 100% width (1280px)
+    const codeBox = await codePane.boundingBox();
+    expect(codeBox!.width).toBeGreaterThanOrEqual(260);
+    const splitVpBox = await viewportContainer.boundingBox();
+    expect(splitVpBox!.width).toBeGreaterThan(600);
+
+    // 5. Cancel closes Code Pane cleanly back to full-bleed 1280px viewport
+    await page.locator('[data-testid="btn-cancel-code"]').click();
+    await expect(codePane).toHaveClass(/collapsed/);
     await page.waitForFunction(() => {
       const vp = document.getElementById('viewport-container');
       return vp && vp.clientWidth >= 1270;
     });
-
-    const expandedVpBox = await viewportContainer.boundingBox();
-    expect(expandedVpBox!.width).toBeGreaterThanOrEqual(1270);
-
-    // 5. Expand Code Pane back via code toggle button in dock
-    await codeToggleBtn.click();
-    await expect(codePane).not.toHaveClass(/collapsed/);
-    await expect(codePane).toBeVisible();
 
     // 6. Verify WebGL context stability
     const isContextValid = await page.evaluate(() => {
@@ -72,52 +70,46 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     expect(isContextValid).toBe(true);
   });
 
-  test('Mobile Responsive Flex Layout: stacked flex-direction column with vertical collapse', async ({ page }) => {
+  test('Mobile Responsive Flex Layout: full-bleed canvas, floating tools list, top-right vars, full-screen code sheet', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/');
 
     await expect(page.locator('#cad-canvas')).toBeVisible();
     await page.waitForFunction(() => !!(window as any).__cadViewer && !!(window as any).__cadBridge);
 
-    // 1. Verify mobile column flex layout
-    const appContainer = page.locator('#app-container');
-    const flexDir = await appContainer.evaluate((el) => window.getComputedStyle(el).flexDirection);
-    expect(flexDir).toBe('column');
-
-    // 2. Both Viewport and Code Pane are stacked
+    // 1. Resting state: 100% full-bleed viewport, top-left tools square, top-right vars square, code closed
     const viewportContainer = page.locator('#viewport-container');
     const codePane = page.locator('#code-pane');
-    await expect(viewportContainer).toBeVisible();
-    await expect(codePane).toBeVisible();
-
-    const vpBox = await viewportContainer.boundingBox();
-    const codeBox = await codePane.boundingBox();
-    expect(vpBox).not.toBeNull();
-    expect(codeBox).not.toBeNull();
-    expect(vpBox!.height).toBeGreaterThan(200);
-    expect(codeBox!.height).toBeGreaterThan(100);
-
-    // 3. Collapse Code Pane in Mobile view via code toggle button in dock
-    const codeToggleBtn = page.locator('[data-testid="expand-toggle"]');
-    await codeToggleBtn.click();
-
     await expect(codePane).toHaveClass(/collapsed/);
-    await page.waitForFunction(() => {
-      const vp = document.getElementById('viewport-container');
-      return vp && vp.clientHeight >= 800;
-    });
+    const vpBox = await viewportContainer.boundingBox();
+    expect(vpBox!.height).toBeGreaterThanOrEqual(830);
 
-    const expandedVpBox = await viewportContainer.boundingBox();
-    expect(expandedVpBox!.height).toBeGreaterThanOrEqual(800);
+    await expect(page.locator('[data-testid="btn-mobile-tools"]')).toBeVisible();
+    await expect(page.locator('[data-testid="btn-toggle-gui"]')).toBeVisible();
+    await expect(page.locator('#viewport-dock')).toBeHidden();
 
-    // 4. Restore Code Pane
-    await codeToggleBtn.click();
+    // 2. Tap top-left tools trigger -> compact floating list (NOT full-screen)
+    await page.locator('[data-testid="btn-mobile-tools"]').click();
+    const dockBox = await page.locator('#viewport-dock').boundingBox();
+    expect(dockBox).not.toBeNull();
+    expect(dockBox!.width).toBeLessThan(260);
+    expect(dockBox!.height).toBeLessThan(320);
+
+    // 3. Tap Code -> full-screen Code sheet with Run & Cancel
+    await page.locator('[data-testid="expand-toggle"]').click();
     await expect(codePane).not.toHaveClass(/collapsed/);
+    const fsCodeBox = await codePane.boundingBox();
+    expect(fsCodeBox!.width).toBeGreaterThanOrEqual(385);
+    expect(fsCodeBox!.height).toBeGreaterThanOrEqual(830);
+
+    // 4. Tap Cancel -> returns to full-bleed 3D canvas
+    await page.locator('[data-testid="btn-cancel-code"]').click();
+    await expect(codePane).toHaveClass(/collapsed/);
   });
 
   test('Fault-Tolerant Live CDML Editing: retains valid mesh when invalid assert is typed', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto('/?cdml=/examples/aerospace/tpms_rib_bracket.cdml');
+    await page.goto('/?cdml=/examples/aerospace/tpms_rib_bracket.cdml&code=true');
 
     await expect(page.locator('#cad-canvas')).toBeVisible();
     await page.waitForFunction(() => {
@@ -258,7 +250,8 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     expect(Math.abs(initialDims.width - 90.0)).toBeLessThan(0.2);
     expect(Math.abs(initialDims.depth - 16.0)).toBeLessThan(0.2);
 
-    // 2. Update flange_w slider/number input to 120.0
+    // 2. Open Top-Right Vars card (`on click data`) and update flange_w slider/number input to 120.0
+    await page.locator('[data-testid="btn-toggle-gui"]').click();
     const wInput = page.locator('[data-testid="lil-param-input-flange_w"]');
     await expect(wInput).toBeVisible();
     await wInput.fill('120.0');
@@ -279,7 +272,8 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     });
     expect(Math.abs(updatedWidth - 120.0)).toBeLessThan(0.2);
 
-    // 3. Update CDML text directly in #cdml-editor (flange_h = 30.0)
+    // 3. Open Code Pane & update CDML text (flange_h = 30.0)
+    await page.locator('[data-testid="expand-toggle"]').click();
     const currentCode = await page.locator('#cdml-editor').inputValue();
     const updatedCode = currentCode.replace(/id="flange_h"\s+value="16\.0"/, 'id="flange_h"    value="30.0"');
     await page.locator('#cdml-editor').fill(updatedCode);
@@ -303,7 +297,7 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
   test('Standalone Code Authoring: user can write code and geometry is built and rendered when example fails to load', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     // Navigate with a 404 example URL to simulate network failure or missing example
-    await page.goto('/?cdml=/examples/non_existent_404.cdml');
+    await page.goto('/?cdml=/examples/non_existent_404.cdml&code=true');
 
     await expect(page.locator('#cad-canvas')).toBeVisible();
     await expect(page.locator('#cdml-editor')).toBeVisible();
@@ -396,9 +390,9 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     expect(Math.abs(dims.h - 25.0)).toBeLessThan(0.5);
   });
 
-  test('Studio Enhancements: CodeMirror, Default Torus Ring, Public/Private Vars in lil-gui, Verbose Diagnostics Drawer, Screenshot Capture', async ({ page }) => {
+  test('Studio Enhancements: CodeMirror, Default Torus Ring, Only-Vars Card, Verbose Diagnostics Drawer, Export Modal', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto('/');
+    await page.goto('/?code=true');
 
     await expect(page.locator('#cad-canvas')).toBeVisible();
 
@@ -420,12 +414,16 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
       return viewer?.meshManager?.getTriangleCount() > 0;
     }, { timeout: 15000 });
 
-    // 3. Verify lil-gui reflects official Three.js addon with public variables
+    // 3. Open Top-Right Vars card -> verify ONLY public vars appear (zero Probes/Constraints/Exports folders)
+    await page.locator('[data-testid="btn-toggle-gui"]').click();
     const lilGui = page.locator('.lil-gui').first();
     await expect(lilGui).toBeVisible();
     await expect(page.locator('[data-testid="lil-param-R"]')).toBeVisible();
     await expect(page.locator('[data-testid="lil-param-a"]')).toBeVisible();
     await expect(page.locator('[data-testid="lil-param-z_c"]')).toBeVisible();
+    await expect(page.locator('[data-testid="lil-folder-probes"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="lil-folder-constraints"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="lil-folder-actions"]')).toHaveCount(0);
 
     // 4. Test Public vs Private Variables: Private vars must NOT appear in lil-gui
     const cdmlWithPrivateVars = initialCode.replace(
@@ -508,7 +506,7 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     await expect(page.locator('.lil-gui').first()).toBeVisible();
   });
 
-  test('Studio Capture Modal & Section Inspector Chips: centralized exports, Z-up preview, and click-twice normal flip', async ({ page }) => {
+  test('Studio Export Modal & View Popover: Raster/Vector/3D tabs, Sliced toggle, and click-twice normal flip', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/');
     await expect(page.locator('#cad-canvas')).toBeVisible();
@@ -524,17 +522,24 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     await expect(page.locator('[data-testid="lil-action-dxf"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="lil-action-png"]')).toHaveCount(0);
 
-    // 2. Capture button opens Capture Modal with Z-up camera chips and live SVG/PNG preview
+    // 2. Export button opens Unified Export Modal with Raster / Vector / 3D Model tabs
     await page.locator('#btn-screenshot').click();
     const captureModal = page.locator('#capture-modal');
     await expect(captureModal).toBeVisible();
-    await page.locator('[data-fmt="svg"]').click();
+    await page.locator('[data-testid="cap-type-vector"]').click();
     await expect(page.locator('#cap-preview-stage svg')).toBeVisible({ timeout: 10000 });
+    await page.locator('[data-testid="cap-type-3d"]').click();
+    await expect(page.locator('[data-testid="cap-fmt-step"]')).toBeVisible();
+    await expect(page.locator('[data-testid="cap-fmt-stl"]')).toBeVisible();
     await page.locator('#cap-close-btn').click();
     await expect(captureModal).toBeHidden();
 
-    // 3. Section button opens themed chip-based Section Inspector; second click on active chip flips normal
-    await page.locator('#btn-toggle-section').click();
+    // 3. View Popover switches Normal/Shaded/Wire and opens Section Inspector with click-twice normal flip
+    await page.locator('[data-testid="btn-view-menu"]').click();
+    await expect(page.locator('[data-testid="view-popover"]')).toBeVisible();
+    await page.locator('[data-testid="view-mode-shaded"]').click();
+    await page.locator('[data-testid="view-mode-normal"]').click();
+    await page.locator('label[for="chk-view-section"]').click();
     const secPanel = page.locator('#section-inspector-panel');
     await expect(secPanel).toBeVisible();
     const xyChip = page.locator('[data-sec-chip="__XY"]');
@@ -731,18 +736,22 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
 
     const evalAfter = await page.evaluate(async () => (await (window as any).__cadBridge.getEvalCount()).evalCount);
     expect(evalAfter).toBe(evalBefore);
-    await expect(page.locator('[data-testid="pipeline-eval-count"]')).toContainText(`evals: ${evalBefore}`);
+    await expect(page.locator('[data-testid="pipeline-eval-count"]')).toHaveText(`evals: ${evalBefore}`);
 
-    // Unified Capture & Export modal exposes STEP, STL, 2D Section, and Cutaway chips
+    // Unified Export modal switches between Raster, Vector, and 3D Model with Sliced section toggle
     await page.locator('[data-testid="btn-screenshot"]').click();
     await expect(page.locator('[data-testid="capture-modal"]')).toBeVisible();
-    await expect(page.locator('[data-testid="cap-export-step"]')).toBeVisible();
-    await expect(page.locator('[data-testid="cap-export-cutaway"]')).toBeVisible();
+    await expect(page.locator('[data-testid="cap-type-raster"]')).toBeVisible();
+    await expect(page.locator('[data-testid="cap-type-vector"]')).toBeVisible();
+    await expect(page.locator('[data-testid="cap-type-3d"]')).toBeVisible();
+    await page.locator('[data-testid="cap-type-3d"]').click();
+    await expect(page.locator('[data-testid="cap-fmt-step"]')).toBeVisible();
+    await expect(page.locator('[data-testid="cap-fmt-stl"]')).toBeVisible();
     await page.keyboard.press('Escape');
   });
 
   test('Responsive Zero-Overflow (1280x800, 390x844) and Embed Cleanliness', async ({ page }) => {
-    // Desktop: floating-island layout without full-width top/bottom chrome bars
+    // Desktop: minimal floating islands, <= 5 dock icons, zero top/bottom chrome bars
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/');
     await page.waitForFunction(() => (window as any).__cadViewer?.meshManager?.getTriangleCount() > 0, { timeout: 20000 });
@@ -755,8 +764,11 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     await expect(page.locator('[data-testid="surface-probe"]')).toBeHidden();
     await expect(page.locator('#section-inspector-panel')).toBeHidden();
 
-    // Mobile expanded & collapsed
+    // Mobile resting + floating list + full-screen code
     await page.setViewportSize({ width: 390, height: 844 });
+    overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    expect(overflow).toBe(false);
+    await page.locator('[data-testid="btn-mobile-tools"]').click();
     overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     expect(overflow).toBe(false);
     await page.locator('[data-testid="expand-toggle"]').click();

@@ -43,12 +43,14 @@ export class MeshManager {
   private edgeToTopoId: BigUint64Array | null = null;
   private solidType: string = 'box';
   private defaultSolidMaterial: THREE.Material;
+  private shadedSolidMaterial: THREE.MeshStandardMaterial;
+  private currentShadingMode: 'normal' | 'shaded' | 'wireframe' = 'normal';
 
   constructor() {
     this.group = new THREE.Group();
     this.group.name = 'cad-model-root';
 
-    // 1. Solid Mesh Material (ThreeJS MeshNormalMaterial matching Fabify view-3d)
+    // 1. Solid Mesh Materials (Normal default + matte engineering clay shaded)
     const solidMaterial = new THREE.MeshNormalMaterial({
       side: THREE.DoubleSide,
       flatShading: false,
@@ -57,6 +59,15 @@ export class MeshManager {
       polygonOffsetUnits: 1,
     });
     this.defaultSolidMaterial = solidMaterial;
+    this.shadedSolidMaterial = new THREE.MeshStandardMaterial({
+      color: 0xd4d8df,
+      roughness: 0.55,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
 
     const solidGeometry = new THREE.BufferGeometry();
     this.solidMesh = new THREE.Mesh(solidGeometry, solidMaterial);
@@ -279,12 +290,28 @@ export class MeshManager {
   }
 
   public toggleWireframe(): boolean {
-    if (this.solidMesh && this.solidMesh.material) {
-      const mat = this.solidMesh.material as THREE.MeshNormalMaterial;
-      mat.wireframe = !mat.wireframe;
-      return mat.wireframe;
+    const next = this.currentShadingMode === 'wireframe' ? 'normal' : 'wireframe';
+    this.setShadingMode(next);
+    return next === 'wireframe';
+  }
+
+  public setShadingMode(mode: 'normal' | 'shaded' | 'wireframe'): 'normal' | 'shaded' | 'wireframe' {
+    this.currentShadingMode = mode;
+    const targetMat = mode === 'shaded' ? this.shadedSolidMaterial : this.defaultSolidMaterial;
+    (targetMat as any).wireframe = mode === 'wireframe';
+    if (this.solidMesh) {
+      this.solidMesh.material = targetMat;
     }
-    return false;
+    if (this.instancedMesh) {
+      const m = targetMat.clone();
+      (m as any).wireframe = mode === 'wireframe';
+      this.instancedMesh.material = m;
+    }
+    return this.currentShadingMode;
+  }
+
+  public getShadingMode(): 'normal' | 'shaded' | 'wireframe' {
+    return this.currentShadingMode;
   }
 
   public setPartEdges(edgeVertices: Float32Array): void {

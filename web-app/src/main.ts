@@ -6,7 +6,7 @@ import { tags } from '@lezer/highlight';
 import { CadViewer } from './renderer/viewer';
 import { CadWorkerBridge } from './worker/worker_bridge';
 import { LilController } from './ui/lil_controller';
-import { CaptureModal, type CadQuickExportKind } from './ui/capture_modal';
+import { CaptureModal } from './ui/capture_modal';
 import { SectionInspector } from './ui/section_inspector';
 import { getAssetUrl } from './utils/assets';
 import { autoFixCdml, createCdmlEditorExtensions } from './cdml_editor';
@@ -266,10 +266,15 @@ async function initApp() {
   const btnExpand = document.getElementById('btn-expand-pane');
   const btnFix = document.getElementById('btn-fix-code');
   const btnReset = document.getElementById('btn-reset-code');
+  const btnRunCode = document.getElementById('btn-run-code');
+  const btnCancelCode = document.getElementById('btn-cancel-code');
+  const btnMobileTools = document.getElementById('btn-mobile-tools');
+  const viewportDock = document.getElementById('viewport-dock');
+  const btnViewMenu = document.getElementById('btn-view-menu');
+  const viewPopover = document.getElementById('view-popover');
+  const chkViewSection = document.getElementById('chk-view-section') as HTMLInputElement | null;
   const btnScreenshot = document.getElementById('btn-screenshot');
   const btnCameraFit = document.getElementById('btn-camera-fit');
-  const btnToggleSection = document.getElementById('btn-toggle-section');
-  const btnToggleWireframe = document.getElementById('btn-toggle-wireframe');
   const btnToggleGui = document.getElementById('btn-toggle-gui');
   const btnToggleTheme = document.getElementById('btn-toggle-theme');
   const telemetryDims = document.getElementById('telemetry-dims');
@@ -280,7 +285,6 @@ async function initApp() {
   const pipeMemMode = document.getElementById('pipe-mem-mode');
   const pipeEvalCount = document.getElementById('pipe-eval-count');
   const pipeBudget = document.getElementById('pipe-budget');
-  const telemetryMassSep = document.getElementById('telemetry-mass-sep');
   const telemetryMass = document.getElementById('telemetry-mass');
   const statTriangles = document.getElementById('stat-triangles');
   const statVertices = document.getElementById('stat-vertices');
@@ -494,14 +498,19 @@ async function initApp() {
     }
   };
 
+  const isOnlyVarsStudio = !isEmbed && !probesFilter && !exportsFilter;
+  // In Studio mode, start with the tiny top-right square closed (`on click data -> only vars`),
+  // unless params-toggle=false (no toggle button) or ?embed=true&gui=true.
+  const shouldOpenGuiInitially = (isEmbed && shouldShowGui) || (shouldShowGui && disableParamsToggle);
+  let isGuiOpen = shouldOpenGuiInitially;
+
   if (shouldShowGui) {
-    const startCollapsed = window.innerWidth < 768;
     lilController = new LilController(viewportContainer || document.body, {
-      title: 'Model Parameters',
+      title: isOnlyVarsStudio ? 'Variables' : 'Model Parameters',
+      onlyVars: isOnlyVarsStudio,
       vars: varsFilter,
       probes: probesFilter,
       exports: exportsFilter,
-      defaultCollapsed: startCollapsed,
       onParamChange: (varId: string, val: number) => {
         pendingParamUpdates.set(varId, val);
         if (paramBuildInFlight) {
@@ -528,6 +537,13 @@ async function initApp() {
         }
       },
     });
+    if (!isGuiOpen) {
+      lilController.hide();
+    }
+    if (btnToggleGui) {
+      btnToggleGui.classList.toggle('active', isGuiOpen);
+      btnToggleGui.setAttribute('aria-expanded', isGuiOpen ? 'true' : 'false');
+    }
     window.__cadLilController = lilController;
   } else {
     window.__cadLilController = null;
@@ -690,15 +706,12 @@ async function initApp() {
     if (res?.materials) {
       const m = res.materials;
       captureModal?.setMass(m.mass_g, m.active_material);
-      if (telemetryMass && telemetryMassSep) {
+      if (telemetryMass) {
         if (typeof m.mass_g === 'number' && Number.isFinite(m.mass_g)) {
           const mat = m.active_material ? ` (${m.active_material})` : '';
           telemetryMass.textContent = `${m.mass_g.toFixed(1)} g${mat}`;
-          telemetryMass.style.display = 'inline';
-          telemetryMassSep.style.display = 'inline';
         } else {
-          telemetryMass.style.display = 'none';
-          telemetryMassSep.style.display = 'none';
+          telemetryMass.textContent = '';
         }
       }
     }
@@ -782,13 +795,25 @@ async function initApp() {
           const probesToSet = probesFilter ? probesFilter : Object.keys(res.probes);
 
           lilController.setConfig({
+            onlyVars: isOnlyVarsStudio,
             vars: varsFilter,
-            probes: probesToSet,
-            exports: exportsToSet,
+            probes: isOnlyVarsStudio ? undefined : probesToSet,
+            exports: isOnlyVarsStudio ? undefined : exportsToSet,
             params: paramsMap,
             probeValues: res.probes,
-            constraintsSummary: formatConstraintsSummary(res.telemetry),
+            constraintsSummary: isOnlyVarsStudio ? undefined : formatConstraintsSummary(res.telemetry),
           });
+          if (!isGuiOpen) {
+            lilController.hide();
+          }
+          // Show subtle dot on top-right vars icon when model exposes public variables
+          if (btnToggleGui) {
+            const hasVars = Object.keys(paramsMap).length > 0;
+            btnToggleGui.classList.toggle('has-vars', hasVars);
+            if (!disableParamsToggle && !isEmbed) {
+              btnToggleGui.style.display = hasVars ? '' : 'none';
+            }
+          }
         }
       } else {
         renderDiagnosticError(res.status, res.diagnostic);
@@ -861,57 +886,123 @@ async function initApp() {
     });
   }
 
-  const handleCadQuickExport = async (action: CadQuickExportKind) => {
-    if (action === 'step') {
-      const s = await bridge.exportCDMLStep();
-      if (s) downloadFile(s, 'model.step', 'text/plain');
-    } else if (action === 'stl') {
-      const s = await bridge.exportCDMLStl();
-      if (s.length > 0) downloadFile(s, 'model.stl', 'application/octet-stream');
-    } else if (action === 'section' || action === 'cutaway') {
-      const plane = sectionInspector?.getActivePlane() ?? {
+  captureModal = new CaptureModal({
+    viewer,
+    bridge,
+    onDownload: (content, filename, mime) => downloadFile(content, filename, mime),
+    getSectionPlane: () =>
+      sectionInspector?.getActivePlane() ?? {
         origin: [0, 0, 0] as [number, number, number],
         normal: [0, 0, 1] as [number, number, number],
         hatchSpacing: 2.0,
         hatchAngle: 45,
         background: true,
-      };
-      const png = await bridge.renderCDMLSectionImage({
-        mode: action === 'cutaway' ? 'cutaway3d' : '2d',
-        ...plane,
-        width: 1024,
-        height: 768,
+      },
+    onAfterExport: async () => {
+      const ec = await bridge.getEvalCount();
+      updateRuntimeTelemetry({
+        stage: 'EXPORTS',
+        memoryMode: ec.memoryMode,
+        evalCount: ec.evalCount,
       });
-      if (png.length > 0) downloadFile(png, `model-${action}.png`, 'image/png');
-    }
-    const ec = await bridge.getEvalCount();
-    updateRuntimeTelemetry({
-      stage: 'EXPORTS',
-      memoryMode: ec.memoryMode,
-      evalCount: ec.evalCount,
-    });
-  };
-
-  captureModal = new CaptureModal({
-    viewer,
-    bridge,
-    onDownload: (content, filename, mime) => downloadFile(content, filename, mime),
-    onCadExport: (kind) => handleCadQuickExport(kind),
+    },
   });
 
-  // Viewport Capture & Technical Export Modal (PNG / SVG / DXF / STEP / STL / Section)
+  const closeFloatingMenus = () => {
+    if (viewPopover) viewPopover.style.display = 'none';
+    if (btnViewMenu) {
+      btnViewMenu.classList.remove('active');
+      btnViewMenu.setAttribute('aria-expanded', 'false');
+    }
+    if (viewportDock) viewportDock.classList.remove('mobile-open');
+    if (btnMobileTools) {
+      btnMobileTools.classList.remove('active');
+      btnMobileTools.setAttribute('aria-expanded', 'false');
+    }
+  };
+
+  // Unified Export Modal (Raster PNG · Vector SVG/DXF · 3D STEP/STL · Sliced)
   if (btnScreenshot) {
     btnScreenshot.addEventListener('click', () => {
-      captureModal?.open();
+      const sliceActive = Boolean(sectionInspector?.isOpened());
+      closeFloatingMenus();
+      captureModal?.open(sliceActive);
     });
   }
 
-  // Viewport Dock Actions (Inspired by Web Slicer UI)
+  // Fit Camera
   if (btnCameraFit) {
     btnCameraFit.addEventListener('click', () => {
       viewer.fitCameraToMesh(true);
+      closeFloatingMenus();
     });
   }
+
+  // Mobile Top-Left Tools Popover List (Compact floating list, NOT full-screen)
+  if (btnMobileTools && viewportDock) {
+    btnMobileTools.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = !viewportDock.classList.contains('mobile-open');
+      if (!willOpen) {
+        closeFloatingMenus();
+      } else {
+        viewportDock.classList.add('mobile-open');
+        btnMobileTools.classList.add('active');
+        btnMobileTools.setAttribute('aria-expanded', 'true');
+      }
+    });
+  }
+
+  // View Display Popover (Normal / Shaded / Wireframe + Section Slice)
+  if (btnViewMenu && viewPopover) {
+    btnViewMenu.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = viewPopover.style.display === 'none';
+      viewPopover.style.display = willOpen ? 'flex' : 'none';
+      btnViewMenu.classList.toggle('active', willOpen);
+      btnViewMenu.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+
+    viewPopover.addEventListener('click', (e) => e.stopPropagation());
+
+    viewPopover.querySelectorAll('[data-shading]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-shading') as 'normal' | 'shaded' | 'wireframe';
+        if (!mode) return;
+        viewer.meshManager.setShadingMode(mode);
+        viewPopover.querySelectorAll('[data-shading]').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-shading') === mode);
+        });
+      });
+    });
+  }
+
+  document.addEventListener('click', (e) => {
+    const target = e.target as Node | null;
+    if (viewPopover && viewPopover.style.display !== 'none') {
+      if (!viewPopover.contains(target) && target !== btnViewMenu && !btnViewMenu?.contains(target)) {
+        viewPopover.style.display = 'none';
+        btnViewMenu?.classList.remove('active');
+        btnViewMenu?.setAttribute('aria-expanded', 'false');
+      }
+    }
+    if (viewportDock && viewportDock.classList.contains('mobile-open')) {
+      if (
+        !viewportDock.contains(target) &&
+        target !== btnMobileTools &&
+        !btnMobileTools?.contains(target) &&
+        (!viewPopover || !viewPopover.contains(target))
+      ) {
+        viewportDock.classList.remove('mobile-open');
+        btnMobileTools?.classList.remove('active');
+        btnMobileTools?.setAttribute('aria-expanded', 'false');
+      }
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeFloatingMenus();
+  });
 
   if (viewportContainer) {
     sectionInspector = new SectionInspector({
@@ -920,7 +1011,8 @@ async function initApp() {
       bridge,
       onDownload: (filename, content, mime) => downloadFile(content, filename, mime),
       onToggleStateChange: (open) => {
-        btnToggleSection?.classList.toggle('active', open);
+        if (chkViewSection) chkViewSection.checked = open;
+        btnViewMenu?.classList.toggle('has-slice', open);
       },
       onCanaryToggle: (enabled) => {
         activeCanaryState = enabled;
@@ -995,31 +1087,26 @@ async function initApp() {
     };
   }
 
-  if (btnToggleSection) {
-    btnToggleSection.addEventListener('click', () => {
+  if (chkViewSection) {
+    chkViewSection.addEventListener('change', () => {
       if (!sectionInspector) return;
-      sectionInspector.setOpen(!sectionInspector.isOpened());
-    });
-  }
-
-  if (btnToggleWireframe) {
-    btnToggleWireframe.addEventListener('click', () => {
-      const isWireframe = viewer.meshManager.toggleWireframe();
-      btnToggleWireframe.classList.toggle('active', isWireframe);
+      sectionInspector.setOpen(chkViewSection.checked);
     });
   }
 
   if (btnToggleGui && !disableParamsToggle) {
     btnToggleGui.addEventListener('click', () => {
       if (lilController) {
-        const root = lilController.getRootElement();
-        const isHidden = !root || root.style.display === 'none';
-        if (isHidden) {
+        isGuiOpen = !isGuiOpen;
+        if (isGuiOpen) {
           lilController.show();
+          lilController.expand();
           btnToggleGui.classList.add('active');
+          btnToggleGui.setAttribute('aria-expanded', 'true');
         } else {
           lilController.hide();
           btnToggleGui.classList.remove('active');
+          btnToggleGui.setAttribute('aria-expanded', 'false');
         }
       }
     });
@@ -1107,7 +1194,27 @@ async function initApp() {
     });
   }
 
-  // Code Pane Toggle (Always in sidebar dock; toggles open/collapsed state and active highlight)
+  // Code Pane Toggle (Closed by default for 100% model focus; opens left split on desktop, full-screen on mobile)
+  let lastCommittedCode = '';
+
+  const setEditorContent = (code: string) => {
+    isInternalSync = true;
+    if (cdmlEditor) cdmlEditor.value = code;
+    if (editorView && editorView.state.doc.toString() !== code) {
+      editorView.dispatch({
+        changes: { from: 0, to: editorView.state.doc.length, insert: code },
+      });
+    }
+    isInternalSync = false;
+  };
+
+  const setCodeDirty = (dirty: boolean) => {
+    if (btnRunCode) btnRunCode.classList.toggle('is-dirty', dirty);
+    if (dirty && statusMessage) {
+      statusMessage.textContent = 'Modified · Click Run';
+    }
+  };
+
   const setCodePaneCollapsed = (collapsed: boolean) => {
     if (!codePane) return;
     if (collapsed) {
@@ -1115,9 +1222,10 @@ async function initApp() {
       if (paneSplitter) paneSplitter.classList.add('collapsed');
       if (btnExpand) {
         btnExpand.classList.remove('active');
-        btnExpand.title = 'Show Code Editor';
+        btnExpand.title = 'Code Editor (CDML)';
       }
     } else {
+      closeFloatingMenus();
       codePane.classList.remove('collapsed');
       if (paneSplitter) paneSplitter.classList.remove('collapsed');
       if (btnExpand) {
@@ -1135,7 +1243,10 @@ async function initApp() {
     });
   }
 
-  if (isEmbed && !disableCodeToggle) {
+  // Open Code Pane initially ONLY if explicitly requested via ?code=true or ?editor=true
+  if (!disableCodeToggle && codeToggleFlag === true) {
+    setCodePaneCollapsed(false);
+  } else {
     setCodePaneCollapsed(true);
   }
 
@@ -1156,20 +1267,38 @@ async function initApp() {
   let isInternalSync = false;
   let debounceTimer: any = null;
 
+  const runCurrentCode = async (closeMobileOnSuccess = false) => {
+    const code = editorView ? editorView.state.doc.toString() : cdmlEditor?.value ?? '';
+    const trimmed = code.trim();
+    if (trimmed.length === 0) {
+      if (statusMessage) statusMessage.textContent = 'Ready (Enter CDML)';
+      if (statusIndicator) statusIndicator.className = 'status-dot';
+      return;
+    }
+    const res = await evaluateCode(code);
+    if (res && res.status === 0) {
+      lastCommittedCode = code;
+      setCodeDirty(false);
+      try {
+        localStorage.setItem(STORAGE_KEY, code);
+      } catch {}
+      if (closeMobileOnSuccess && window.innerWidth < 768) {
+        setCodePaneCollapsed(true);
+      }
+    }
+  };
+
   const handleCodeChange = (newCode: string) => {
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       const trimmed = newCode.trim();
       if (trimmed.length > 0) {
-        evaluateCode(newCode);
-        try {
-          localStorage.setItem(STORAGE_KEY, newCode);
-        } catch {}
+        void runCurrentCode(false);
       } else {
         if (statusMessage) statusMessage.textContent = 'Ready (Enter CDML)';
         if (statusIndicator) statusIndicator.className = 'status-dot';
       }
-    }, 200);
+    }, 180);
   };
 
   // Monograph & Executable Document Surface Theme for CodeMirror 6 matching OpenCAD Design System
@@ -1273,13 +1402,38 @@ async function initApp() {
               cdmlEditor.value = docStr;
               isInternalSync = false;
             }
-            handleCodeChange(docStr);
+            setCodeDirty(docStr !== lastCommittedCode);
           }
         }),
       ],
       parent: codemirrorMount,
     });
     window.__cadEditorView = editorView;
+    codemirrorMount.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        void runCurrentCode(true);
+      }
+    });
+  }
+
+  // Run & Cancel buttons (explicit Code + Run / Cancel workflow)
+  if (btnRunCode) {
+    btnRunCode.addEventListener('click', () => {
+      void runCurrentCode(true);
+    });
+  }
+
+  if (btnCancelCode) {
+    btnCancelCode.addEventListener('click', () => {
+      if (lastCommittedCode) {
+        setEditorContent(lastCommittedCode);
+      }
+      setCodeDirty(false);
+      if (statusMessage) statusMessage.textContent = 'Ready';
+      if (statusIndicator) statusIndicator.className = 'status-dot status-ok';
+      setCodePaneCollapsed(true);
+    });
   }
 
   // Auto-Fix & Format Button (also bound to Ctrl/Cmd+Shift+F inside CodeMirror)
@@ -1311,32 +1465,17 @@ async function initApp() {
       try {
         localStorage.removeItem(STORAGE_KEY);
       } catch {}
-      isInternalSync = true;
-      if (cdmlEditor) cdmlEditor.value = DEFAULT_TORUS_CDML;
-      if (editorView) {
-        editorView.dispatch({
-          changes: { from: 0, to: editorView.state.doc.length, insert: DEFAULT_TORUS_CDML },
-        });
-      }
-      isInternalSync = false;
-      evaluateCode(DEFAULT_TORUS_CDML);
+      setEditorContent(DEFAULT_TORUS_CDML);
+      void runCurrentCode(false);
     });
   }
-
-  // Non-COOP/COEP hosts automatically run in Single mode (`cad_kernel_single.wasm`), zero reload loop needed.
 
   // Initial Load from URL if provided, otherwise evaluate initialCode
   if (hasExplicitUrl && cdmlParam) {
     const trimmedParam = cdmlParam.trim();
     if (trimmedParam.startsWith('<')) {
-      isInternalSync = true;
-      if (cdmlEditor) cdmlEditor.value = trimmedParam;
-      if (editorView) {
-        editorView.dispatch({
-          changes: { from: 0, to: editorView.state.doc.length, insert: trimmedParam },
-        });
-      }
-      isInternalSync = false;
+      setEditorContent(trimmedParam);
+      lastCommittedCode = trimmedParam;
       await evaluateCode(trimmedParam);
     } else {
       const targetUrl = getAssetUrl(cdmlParam);
@@ -1344,26 +1483,23 @@ async function initApp() {
         const resp = await fetch(targetUrl);
         if (resp.ok) {
           const text = await resp.text();
-          isInternalSync = true;
-          if (cdmlEditor) cdmlEditor.value = text;
-          if (editorView) {
-            editorView.dispatch({
-              changes: { from: 0, to: editorView.state.doc.length, insert: text },
-            });
-          }
-          isInternalSync = false;
+          setEditorContent(text);
+          lastCommittedCode = text;
           currentDocUrl = new URL(targetUrl, window.location.href).toString();
           await evaluateCode(text);
         } else {
           console.warn('Initial CDML fetch returned status:', resp.status);
+          lastCommittedCode = initialCode;
           await evaluateCode(initialCode);
         }
       } catch (err) {
         console.warn('Network error fetching initial CDML:', err);
+        lastCommittedCode = initialCode;
         await evaluateCode(initialCode);
       }
     }
   } else {
+    lastCommittedCode = initialCode;
     await evaluateCode(initialCode);
   }
 }
