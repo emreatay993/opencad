@@ -1,58 +1,33 @@
 # OpenCAD User Guide
 
-OpenCAD is an open-source parametric 3D CAD application and geometric kernel. It unifies **B-Rep (`0b00`)**, **CSG (`0b01`)**, and **Implicit Fields (`0b10`)** in a ~930 KB Zig/WebAssembly kernel that runs in web browsers, Node.js, and Python.
+OpenCAD is an open-source parametric 3D CAD application and geometric kernel. It merges **B-Rep (`0b00`)**, **CSG (`0b01`)**, **Implicit Fields (`0b10`)**, and **Multi-Part Assemblies** in a freestanding Zig/WebAssembly kernel (`~517 KiB` Brotli-11 / `2.39 MiB` raw) that runs in web browsers, Node.js, Python, Rust, and Linux CLI.
 
 > **New to OpenCAD?** Follow this quick learning path:
 > 1. **Tour the Studio** below (or <a href="/opencad/studio/" target="_self">launch it live ↗</a>).
-> 2. **Pick your platform** in [Getting Started by Platform](/guide/getting-started) (Browser, Offline HTML, TypeScript, Python, Embeds, or Zig source).
-> 3. **Learn by tweaking live models** in [CDML Tricks & Live Recipes](/guide/recipes) or browse all 22 models in the [Examples Catalog](/guide/examples).
+> 2. **Pick your platform** in [Getting Started by Platform](/guide/getting-started) (Browser, Offline HTML, TypeScript, Python, Rust, Embeds, or Zig source).
+> 3. **Learn by tweaking live models** in [CDML Tricks & Live Recipes](/guide/recipes) or browse all 26 models (including assemblies) in the [Examples Catalog](/guide/examples).
 
 ## 1. Application Layout
 
-The OpenCAD Studio interface uses a split workspace for parametric modeling:
+The OpenCAD Studio uses a floating-island layout centered on a transparent, theme-synced 3D viewport powered by a URL-loaded SDK (`./sdk/opencad.mjs`). The Three.js viewport runs independently of the WebAssembly worker so camera orbit, pan, and zoom stay smooth at 60 FPS even while a model rebuilds.
 
-```text
-┌────────────────────────────────────────┬────────────────────────────────────────┐
-│ CDML Code Editor                       │ 3D CAD Viewport                        │
-│ (CodeMirror 6 · Surface #F7F7F8)       │ (Three.js WebGL · Paper #FFFFFF)       │
-│                                        │  ┌────┐                         ┌────┐ │
-│ <cdml version="1.0" units="mm">        │  │Dock│                         │GUI │ │
-│   <defs>                               │  └────┘                         └────┘ │
-│     <var id="R" value="24.0" />        │                                        │
-│   </defs>                              │                                        │
-│ </cdml>                                │                         Telemetry HUD  │
-├────────────────────────────────────────┴────────────────────────────────────────┤
-│ Status Dot  |  Status Message / Diagnostics  |  Reset  |  Eval Time (ms)        │
-└─────────────────────────────────────────────────────────────────────────────────┘
-```
+### 1.1 Code Editor Drawer (`Code`)
+- **Syntax Highlighting & Linting:** CodeMirror 6 with live CDML v1.1 XML/CDML-C diagnostics, 1-click quick-fixes (`Fix`), and context-aware completions.
+- **Horizontal Scrolling:** Lines scroll horizontally without forced wrapping so mathematical expressions remain readable.
+- **On-Demand Evaluation:** Edit code freely and click `Run` (or press `Ctrl/Cmd+Enter`); invalid edits retain the last valid 3D mesh.
 
-### 1.1 Code Editor Panel (Left)
-- **Syntax Highlighting:** The editor uses CodeMirror 6 with XML syntax highlighting in the OpenCAD light paper theme (`IBM Plex Mono` and Cobalt Azure `#0C71E4` accents).
-- **Line Wrapping:** Long lines wrap inside the editor pane without horizontal scrollbars.
-- **Automatic Evaluation:** Code changes run the WebAssembly kernel automatically after a 200 ms debounce delay.
-- **Collapse Toggle:** Click the `</>` button in the left viewport dock to hide or show the code editor.
+### 1.2 3D Viewport, Floating Dock & Simplified Slice
+- **Orbit / Pan / Zoom:** Left-drag orbits, right-drag pans, and scroll zooms independently of kernel worker evaluation.
+- **Floating Action Dock:** Compact zero-shadow controls for `Examples`, `Code`, `Slice` (persistent model-space section plane with click-twice normal flip), `Capture / Export` (zero-re-eval `PNG`, 4-layer `SVG`/`DXF`, `2D Section`, `Cutaway`, `STEP`, `STL`), `Fit`, and `Theme` (pure CSS Light Paper / Dark Graphite variables).
+- **Differential Surface Probe:** Clicking any face or edge displays world `(x, y, z)`, normal, principal/Gaussian/mean curvatures, and persistent 192-bit `TopoId` with a 1-click `Copy from_id(...)` button.
 
-### 1.2 3D Viewport & Left Floating Dock (Right)
-- **Orbit Camera:** Drag the left mouse button to rotate the camera around the solid.
-- **Pan Camera:** Drag the right mouse button to move the camera parallel to the view plane.
-- **Zoom Camera:** Roll the mouse wheel to zoom toward or away from the model.
-- **Left Floating Action Dock:**
-  - **Code Toggle (`</>`):** Shows or hides the CDML code editor pane.
-  - **Screenshot:** Captures a PNG image of the 3D canvas.
-  - **Fit View:** Centers and scales the camera to fit the active solid bounding box.
-  - **Wireframe Toggle:** Toggles the triangle mesh edge overlay on the solid.
-  - **Parameters Toggle:** Shows or hides the `Model Parameters` inspector tray.
+### 1.3 Bare Parameter Sliders & Assembly Explode
+- Public `<var min max>` parameters render as clean bare sliders (auto-collapsed on mobile).
+- Multi-part `<assembly>` models automatically show BOM mass telemetry and a zero-re-eval `Explode` slider.
 
-### 1.3 Reactive Parameters Panel (Top-Right)
-- The studio builds input sliders for all public `<var>` elements in the CDML document.
-- Dragging a slider updates the variable through `cdml_set_var` and re-evaluates the 3D mesh in real time.
-- Private variables (prefixed with `_` or marked `private="true"`) do not appear in the panel.
-
-### 1.4 Status Bar and Diagnostic Drawer
-- **Status Dot:** Shows charcoal (`#18181B`) when valid, soft azure (`#5AA9FF`) while evaluating, and deep cobalt (`#0A50A8`) when an error occurs.
-- **Status Message:** Shows the evaluation status, active notices, and kernel execution time in milliseconds.
-- **Diagnostic Drawer:** Click the status message or the `Details` button when an error occurs to open the diagnostic drawer.
-- The diagnostic drawer lists the error code, line number, column number, XML tag name, and diagnostic message.
+### 1.4 Passive Telemetry & Diagnostics
+- Stacked passive telemetry sits on the right side (both desktop and mobile), showing evaluation time (`ms`), vertex/triangle counts, `SAB`/`Single` memory mode, and manifold status (`2-MANIFOLD`).
+- Any assertion or syntax error opens a structured diagnostic banner (`code`, `element_id`, `line`, `message`, `fix_hint`).
 
 ## 2. CDML v1.0 Modeling Workflow
 

@@ -4,10 +4,10 @@ OpenCAD is an independent Apache-2.0 project. It merges B-Rep, CSG, and implicit
 
 Verified facts:
 
-- WASM size: `477.8 KiB` Brotli (`2,189.1 KiB` raw).
-- Cold start in Node: `~10.6 ms`.
-- Tests: `228/228` Zig unit tests pass.
-- Manifold corpus: `24/24` models pass (`openE = 0, nmE = 0`).
+- WASM size: `516.7 KiB` Brotli-11 (`2,389.7 KiB` raw; CI releases apply `wasm-opt -Oz`).
+- Cold start in Node: `~11.1 ms`.
+- Tests: `231/231` Zig unit tests pass.
+- Manifold corpus: `26/26` models pass (`openE = 0, nmE = 0`).
 - Runtime needs: zero cloud and zero GPU.
 
 ## About the Author

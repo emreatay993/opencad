@@ -1,35 +1,52 @@
 # Getting Started on Every Platform
 
-OpenCAD runs from a single ~930 KB WebAssembly kernel (`cad_kernel.wasm`) with zero server dependencies. Pick the workflow that fits your environment.
+OpenCAD runs from a freestanding WebAssembly kernel (`cad_kernel.wasm` for `SharedArrayBuffer` workers and `cad_kernel_single.wasm` for standard non-COOP/COEP hosts, `~517 KiB` Brotli-11 / `2.39 MiB` raw) with zero backend dependencies. Pick the workflow that fits your environment.
 
 ## 1. Browser Studio (Zero Install)
 
-The fastest way to learn CDML v1.0 is the live browser Studio:
+The fastest way to learn **CDML v1.1** (XML or compact **CDML-C**) is the live browser Studio:
 
 - **Live Studio:** <a href="/opencad/studio/" target="_self">Launch OpenCAD Studio ↗</a>
-- **Load any example directly:** Pass `?cdml=/opencad/examples/<domain>/<file>.cdml` to the Studio URL, e.g. <a href="/opencad/studio/?cdml=/opencad/examples/fabrication/pipe_flange_fitting.cdml" target="_self">Pipe Flange Fitting ↗</a>.
-- **Offline Single-File Studio:** Download `opencad-portable.html` from [GitHub Releases](https://github.com/hassaanmaqsood/opencad/releases) and open it directly in any modern browser—no internet connection or local server required.
+- **Load any example directly:** Pass `?cdml=/opencad/examples/<domain>/<file>.cdml` to the Studio URL, e.g. <a href="/opencad/studio/?cdml=/opencad/examples/assemblies/gear_shaft_assembly.cdml" target="_self">Gear &amp; Shaft Assembly ↗</a>.
+- **Offline Single-File Studio:** Download `opencad-portable.html` from [GitHub Releases](https://github.com/hassaanmaqsood/opencad/releases) and open it directly in any modern browser — no internet connection or local server required.
 
 ## 2. JavaScript & TypeScript (`@open-cad/core`)
+
+Every OpenCAD SDK uses the same zero-re-eval lifecycle: `initialize(config?) -> cdml(source, opts?) -> exports.* -> clear()`.
 
 ### Option A: Zero-Bundler Browser ES Module (CDN)
 ```html
 <script type="module">
-  import { cdml } from 'https://cdn.jsdelivr.net/gh/hassaanmaqsood/opencad@dist/opencad.mjs';
+  import { OpenCad } from 'https://cdn.jsdelivr.net/gh/hassaanmaqsood/opencad@dist/opencad.mjs';
 
-  const res = await cdml('mm')
-    .var('w', 60, { min: 20, max: 120, unit: 'mm' })
-    .var('h', 12, { min: 4, max: 40, unit: 'mm' })
-    .chartXY('xy')
-    .sketch('sk', { chart: 'xy' })
-      .rectWire('outer', { width: 'ref(w)', height: 'ref(w)', role: 'outer' })
-    .brep('plate')
-      .sweepExtrude('ext', { sketch: 'sk', zExpr: 'ref(h) * v', capEnds: true })
-    .probe('vol', { type: 'volume', target: 'plate' })
-    .exportStep('plate', { schema: 'AP214' })
-    .evaluate();
+  const cad = await OpenCad.initialize({ wasm: { shared: 'auto' } });
+  const model = cad.cdml(`
+    cdml(version="1.1", units="mm") {
+      defs {
+        var(id="w", value="60", min="20", max="120", unit="mm");
+        var(id="h", value="12", min="4",  max="40",  unit="mm");
+        expr(id="hw", expr="w * 0.5");
+      }
+      body {
+        sketch(id="sk", chart="XY") {
+          wire(id="outer", closed="true", role="outer") {
+            polyline(pts="-hw -hw; hw -hw; hw hw; -hw hw");
+          }
+        }
+        brep(id="plate") {
+          sweep(id="ext", sketch="sk", cap-ends="true") {
+            trajectory { translate(x="0", y="0", z-expr="ref(h) * v"); }
+          }
+        }
+        probe(id="vol", type="volume", target="plate");
+      }
+      exports { tessellate(target="plate", chord-tol="0.02", angle-tol="0.05"); }
+    }
+  `);
 
-  console.log('Volume (mm^3):', res.probe('vol'));
+  console.log('Check:', model.check(), 'STEP bytes:', model.toStep().length);
+  cad.clear();
+  cad.dispose();
 </script>
 ```
 
@@ -38,7 +55,7 @@ The fastest way to learn CDML v1.0 is the live browser Studio:
 npm install github:hassaanmaqsood/opencad#dist
 ```
 
-Then import `{ cdml, Part, OpenCadKernel }` from `@open-cad/core`. See the [Polyglot API Reference](/reference/polyglot-api) for the full TypeScript API.
+Then import `{ OpenCad, cdml }` from `@open-cad/core`. See the [Polyglot API Reference](/reference/polyglot-api) for full TypeScript, Python, and Rust documentation.
 
 ## 3. Embed in Any Web Page or Docs Site
 
@@ -50,19 +67,21 @@ Point an `<iframe>` at `/opencad/studio/` with `?embed=true`:
   src="https://hassaanmaqsood.github.io/opencad/studio/?embed=true&cdml=/opencad/examples/materials/tpms_metamaterial_core.cdml&gui=true"
   width="100%"
   height="460"
-  style="border: 0; border-radius: 10px;"
+  style="border: 0;"
   loading="lazy"
   title="OpenCAD Interactive Viewer">
 </iframe>
 ```
 
 Key query parameters:
-- `embed=true` — hides the code editor for a full-bleed 3D viewport.
-- `cdml=...` or `src=...` — URL, relative `/opencad/examples/...` path, or inline XML.
-- `gui=true|false` — show or hide the parameter slider panel.
-- `vars=a,b`, `probes=vol`, `exports=step,stl` — filter which controls appear.
+- `embed=true` — renders only the full-bleed 3D canvas (plus optional `lil-gui` sliders when `gui=true`).
+- `cdml=...` or `src=...` — URL, relative `/opencad/examples/...` path, or inline XML/CDML-C.
+- `gui=true|false` — show or hide parameter sliders.
+- `vars=a,b`, `probes=vol`, `exports=step,stl` — filter exposed controls.
 
 ### Web Component (`<opencad-viewer>`)
+Works on standard static sites and SaaS embeds with zero COOP/COEP headers via `shared: 'auto'`:
+
 ```html
 <script type="module" src="https://cdn.jsdelivr.net/gh/hassaanmaqsood/opencad@dist/opencad-element.mjs"></script>
 
@@ -75,73 +94,71 @@ Key query parameters:
 
 ## 4. Python (`wasmtime`)
 
-Evaluate CDML documents, sweep parameters, and export STEP/STL headlessly in Python:
+Evaluate CDML v1.1 documents, sweep parameters, and export STEP/STL/PNG/SVG headlessly in Python:
 
 ```bash
 pip install wasmtime
-# Install the OpenCAD Python bindings from the repository:
-pip install ./bindings/python
+pip install "git+https://github.com/hassaanmaqsood/opencad.git#subdirectory=bindings/python"
 ```
 
 ```python
 import opencad as cad
 
-doc = (
-    cad.cdml(units="mm")
-    .var("r", 15.0, min=5.0, max=40.0, unit="mm")
-    .var("h", 25.0, min=5.0, max=80.0, unit="mm")
-    .chart_xy("xy")
-    .sketch("sk", chart="xy")
-    .circle_wire("outer", radius="ref(r)", role="outer")
-    .brep("cyl")
-    .sweep_extrude("ext", sketch="sk", z_expr="ref(h) * v", cap_ends=True)
-    .probe("vol", type="volume", target="cyl")
-    .export_step("cyl", schema="AP214")
-)
-res = doc.evaluate()
-print("Volume (mm^3):", res.probe("vol"))
+source = """
+cdml(version="1.1", units="mm") {
+  defs {
+    var(id="r", value="15.0", min="5.0", max="40.0", unit="mm");
+    var(id="h", value="25.0", min="5.0", max="80.0", unit="mm");
+  }
+  body {
+    sketch(id="sk", chart="XY") {
+      wire(id="outer", closed="true", role="outer") {
+        param-curve(id="c_out", param="t", domain="0 1",
+          u-expr="ref(r) * cos(2 * PI * t)", v-expr="ref(r) * sin(2 * PI * t)");
+      }
+    }
+    brep(id="shaft") {
+      sweep(id="ext", sketch="sk", cap-ends="true") {
+        trajectory { translate(x="0", y="0", z-expr="ref(h) * v"); }
+      }
+    }
+    probe(id="vol", type="volume", target="shaft");
+  }
+  exports { tessellate(target="shaft", chord-tol="0.02", angle-tol="0.05"); }
+}
+"""
+
+with cad.OpenCad() as engine:
+    model = engine.cdml(source)
+    print("Check:", model.check(), "STEP bytes:", len(model.to_step()))
+    engine.clear()
 ```
 
 ## 5. Microcontrollers & Embedded Systems (`opencad-edge` — Experimental)
 
-> **Experimental build:** `opencad-edge` (`packages/edge-sdk`) is an early microcontroller port using single-precision `float` SDFs, zero-buffer streaming primitives, and coarse fixed-grid Surface Nets without `malloc`, CDML parsing, NURBS, or STEP export. APIs may change before `v2.0`.
+> **Experimental build:** `opencad-edge` (`packages/edge-sdk`) is a zero-heap freestanding C99/C++17 microcontroller subset using single-precision `float` SDF tapes, Rvachev R-functions, raycasting, and fixed-grid Surface Nets without `malloc`, CDML parsing, NURBS, or STEP export. APIs may change before `v2.0`.
 
-Run code-first C99/C++17 CAD primitives and Rvachev R-function CSG directly on ESP32, AVR, RISC-V, RP2040, or STM32 via PlatformIO, Arduino, ESP-IDF, or CMake:
-
-```cpp
-#include <opencad_edge.hpp>
-
-static oc::Scene scene;
-static oc::Solid solid;
-
-void build_part() {
-  scene.clear()
-       .addBox(oc::v3(0, 0, 0), oc::v3(24, 18, 8), OC_OP_UNION)
-       .addCylinder(oc::v3(0, 0, 0), 5.0f, 12.0f, 16, OC_OP_DIFF);
-  scene.evaluate(solid);
-}
-```
-
-See the full [Embedded & Microcontroller Usage Guide](/guide/edge-sdk) for memory profiles (`TINY` / `COMPACT` / `FULL`), AVR `0 B` `.bss` streaming, and hardware caveats.
+See the full [Embedded & Microcontroller Usage Guide](/guide/edge-sdk) for memory profiles (`TINY` / `COMPACT` / `FULL`), AVR `0 B` `.bss` streaming, and ESP32-C3 OLED deployment.
 
 ## 6. Building from Source (Zig Kernel + Studio)
 
-Prerequisites: **Zig 0.14+** and **Node.js 20+**.
+Prerequisites: **Zig 0.17.0** and **Node.js 22+**.
 
 ```bash
 git clone https://github.com/hassaanmaqsood/opencad.git
 cd opencad
 npm install
 
-# 1. Run Zig unit tests (zero-leak checks) and build cad_kernel.wasm
-cd kernel-zig && zig build test && zig build && cd ..
+# 1. Run 231 native zero-leak Zig unit tests and compile cad_kernel.wasm + cad_kernel_single.wasm
+cd kernel-zig && zig build test --summary all && zig build -Doptimize=ReleaseFast && cd ..
+npm run sync:wasm
 
 # 2. Start the local Studio dev server
 npm --prefix web-app run dev
 
-# 3. Build the unified documentation + Studio bundle (dist-pages/)
-npm run build:pages
+# 3. Run all verification gates (including 26-model manifoldness & 15 Playwright E2E tests)
+./scripts/verify_gates.sh all
 ```
 
-### Tuning Kernel Defaults (`opencad.config.json`)
-Edit `opencad.config.json` at the repository root before running `zig build` to tune pre-compile defaults such as `default_octree_depth`, `max_anisotropic_axis_multiplier`, `max_anisotropic_grid_cells`, QEF/sliver cleanup settings, and WASM memory page limits. All values are clamped to compile-time fail-safe ceilings in `kernel-zig/build.zig` and `kernel-zig/src/config.zig`.
+### Runtime & Pre-Compile Configuration (`opencad.config.json`)
+Edit `opencad.config.json` at the repository root for compile-time defaults, or pass a runtime config object to `OpenCad.initialize({ kernel: { ... } })` or `--config path.json` on the CLI. All settings enforce 4-tier precedence (`comptime HardCeilings > CDML <config> > Runtime Init Config > opencad.config.json`).

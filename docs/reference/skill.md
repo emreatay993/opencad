@@ -317,75 +317,72 @@ Embed the live GitHub Pages studio inside any page or documentation portal:
 - **Browser ESM CDN:** `import { cdml, OpenCadKernel, evalCDML } from 'https://cdn.jsdelivr.net/gh/hassaanmaqsood/opencad@dist/opencad.mjs';`
 - **npm / Bun via GitHub `#dist`:** `npm install github:hassaanmaqsood/opencad#dist`
 
-### Approach 1: 4-Step Declarative `cdml()` Builder
+### Approach 1: Canonical `OpenCad` Session (`initialize -> cdml -> exports -> clear`)
 
 ```typescript
-import { cdml } from '@open-cad/core';
+import { OpenCad } from '@open-cad/core';
 
-const doc = cdml('mm', '1e-7', '1e-11')
-  // Step 1: Definitions
-  .var('L', 100.0, { min: 50, max: 200, unit: 'mm' })
-  .var('W', 60.0, { min: 30, max: 120, unit: 'mm' })
-  .var('T', 12.0, { min: 4, max: 40, unit: 'mm' })
-  .expr('area_nom', 'ref(L) * ref(W)')
-  // Step 2: Chart & 2D Constrained Sketch
-  .chartXY('c_base')
-  .sketch('sk_plate', { chart: 'c_base', maxIter: 100 })
-    .rectWire('w_outer', { width: 'ref(L)', height: 'ref(W)', role: 'outer' })
-    .circleWire('w_bore', { radius: 10.0, role: 'hole' })
-  // Step 3: B-Rep Operations
-  .brep('solid_plate', { material: 'al6061' })
-    .sweepExtrude('sw_base', { sketch: 'sk_plate', zExpr: 'ref(T) * v', capEnds: true })
-  // Step 4: Probes & Exports
-  .probe('plate_vol', { type: 'volume', target: 'solid_plate' })
-  .exportTessellate('solid_plate', { chordTol: 0.02, angleTol: 0.05 })
-  .exportStep('solid_plate', { schema: 'AP214' })
-  .exportStl('solid_plate', { binary: true });
+const cad = await OpenCad.initialize({
+  wasm: { shared: 'auto' },
+  kernel: { evalFuelLimit: 50_000_000 },
+});
 
-const xml = doc.toCDML();
-const res = await doc.evaluate();
-if (res.status === 0) {
-  console.log('Volume (mm^3):', res.probe('plate_vol'));
-  const stepText = res.toStep();
-  const stlBytes = res.toStl();
-} else {
-  console.error('CDML diagnostic:', res.diagnostic);
+const source = `
+cdml(version="1.1", units="mm") {
+  defs {
+    var(id="L", value="100.0", min="50", max="200", unit="mm");
+    var(id="W", value="60.0",  min="30", max="120", unit="mm");
+    var(id="T", value="12.0",  min="4",  max="40",  unit="mm");
+    expr(id="hl", expr="L * 0.5");
+    expr(id="hw", expr="W * 0.5");
+  }
+  body {
+    sketch(id="sk_plate", chart="XY") {
+      wire(id="w_outer", closed="true", role="outer") {
+        polyline(pts="-hl -hw; hl -hw; hl hw; -hl hw");
+      }
+      wire(id="w_bore", closed="true", role="hole") {
+        param-curve(id="c_bore", param="t", domain="0 1",
+          u-expr="10 * cos(2 * PI * t)", v-expr="10 * sin(2 * PI * t)");
+      }
+    }
+    brep(id="solid_plate") {
+      sweep(id="sw_base", sketch="sk_plate", cap-ends="true") {
+        trajectory { translate(x="0", y="0", z-expr="ref(T) * v"); }
+      }
+      fillet(id="f_corners", edge-predicate="abs(tz) gt 0.99 and sqrt(x^2 + y^2) gt 15", radius-expr="3.0");
+    }
+    probe(id="plate_vol", type="volume", target="solid_plate");
+  }
+  exports {
+    tessellate(target="solid_plate", chord-tol="0.02", angle-tol="0.05");
+  }
 }
-```
+`;
 
-### Approach 2: Fluent Auto-Disposing `Part` API (`FluentPart`)
-
-```typescript
-import { OpenCadKernel } from '@open-cad/core';
-
-const kernel = await OpenCadKernel.create();
 try {
-  const bracket = kernel.part('Bracket')
-    .sketch('XY')
-      .rect(80, 50)
-      .circle(0, 0, 10, { cut: true })
-    .extrude(12)
-    .fillet({ select: '>Z', radius: 2.0 });
-
-  const mesh = bracket.tessellate(0.02, 0.05);
-  const stepText = bracket.exportStep();
-  const stlBytes = bracket.exportStl({ binary: true });
-  bracket.dispose();
+  const model = cad.cdml(source);
+  const check = model.check();
+  const stepText = model.toStep();
+  const stlBytes = model.toStl({ binary: true });
+  const cutPng = model.toSection({ mode: 'cutaway3d', format: 'png' });
+  console.log({ openE: check.openE, stepLen: stepText.length, stlBytes: stlBytes.byteLength, cutBytes: cutPng.byteLength });
+  cad.clear();
 } finally {
-  kernel.deinit();
+  cad.dispose();
 }
 ```
 
-### Approach 3: Low-Level `OpenCadKernel` + Three.js `BufferGeometry`
+### Approach 2: Binding Zero-Copy Exported Buffers to Three.js `BufferGeometry`
 
 ```typescript
 import * as THREE from 'three';
-import { OpenCadKernel, type CadMesh } from '@open-cad/core';
+import { OpenCad } from '@open-cad/core';
 
-const kernel = await OpenCadKernel.create('/cad_core.wasm');
+const cad = await OpenCad.initialize({ wasm: { shared: 'auto' } });
 try {
-  const solidHandle = kernel.createBox(80, 40, 20);
-  const mesh: CadMesh = kernel.tessellate(solidHandle, 0.02, 0.05);
+  const model = cad.cdml(cdmlSource);
+  const mesh = model.toThreeData();
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
@@ -393,9 +390,9 @@ try {
   geometry.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
   geometry.computeBoundingBox();
 
-  kernel.releaseSolid(solidHandle);
+  cad.clear();
 } finally {
-  kernel.deinit();
+  cad.dispose();
 }
 ```
 
@@ -432,33 +429,49 @@ pip install "git+https://github.com/hassaanmaqsood/opencad.git#subdirectory=bind
 pip install "git+https://github.com/hassaanmaqsood/opencad.git@dist#subdirectory=python"
 ```
 
-### Example 1: 4-Step Parametric Python Builder
+### Example 1: Zero-Re-Eval Python Session (`initialize -> cdml -> exports -> clear`)
 
 ```python
 import opencad as cad
 
-doc = (cad.cdml(units="mm", linear_tol="1e-7", angular_tol="1e-11")
-    .var("width", 80.0, min=40.0, max=120.0)
-    .var("height", 20.0)
-    .var("radius", 10.0)
-    .chart_xy("c_xy")
-    .sketch("sk1", chart="c_xy")
-        .rect_wire("w_out", width="ref(width)", height="50.0", role="outer")
-        .circle_wire("w_hole", radius="ref(radius)", role="hole")
-    .brep("b1")
-        .sweep_extrude("sw1", sketch="sk1", z_expr="ref(height) * v")
-    .probe("vol", type="volume", target="b1")
-    .export_step("b1")
-    .export_stl("b1", binary=True))
+source = """
+cdml(version="1.1", units="mm") {
+  defs {
+    var(id="width", value="80.0", min="40.0", max="120.0");
+    var(id="height", value="20.0");
+    var(id="radius", value="10.0");
+    expr(id="hw", expr="width * 0.5");
+  }
+  body {
+    sketch(id="sk1", chart="XY") {
+      wire(id="w_out", closed="true", role="outer") {
+        polyline(pts="-hw -25; hw -25; hw 25; -hw 25");
+      }
+      wire(id="w_hole", closed="true", role="hole") {
+        param-curve(id="c_hole", param="t", domain="0 1",
+          u-expr="radius * cos(2 * PI * t)", v-expr="radius * sin(2 * PI * t)");
+      }
+    }
+    brep(id="b1") {
+      sweep(id="sw1", sketch="sk1", cap-ends="true") {
+        trajectory { translate(x="0", y="0", z-expr="height * v"); }
+      }
+    }
+    probe(id="vol", type="volume", target="b1");
+  }
+  exports { tessellate(target="b1", chord-tol="0.02", angle-tol="0.05"); }
+}
+"""
 
-res = doc.evaluate()
-assert res.status == 0, f"Kernel failed: {res.diagnostic}"
-
-print("Volume (mm3):", res.probe("vol"))
-with open("part.step", "w", encoding="utf-8") as f:
-    f.write(res.to_step())
-with open("part.stl", "wb") as f:
-    f.write(res.to_stl())
+with cad.OpenCad(config={"eval_fuel_limit": 50_000_000}) as engine:
+    model = engine.cdml(source)
+    check = model.check()
+    assert check["openE"] == 0 and check["nmE"] == 0
+    with open("part.step", "w", encoding="utf-8") as f:
+        f.write(model.to_step())
+    with open("part.stl", "wb") as f:
+        f.write(model.to_stl(binary=True))
+    engine.clear()
 ```
 
 ### Example 2: Evaluating Raw CDML Files Headlessly
@@ -483,14 +496,17 @@ cargo add opencad --git https://github.com/hassaanmaqsood/opencad --branch dist
 ```
 
 ```rust
-use opencad::{CAD_CORE_WASM, Solid};
+use opencad::{OpenCad, CAD_CORE_WASM};
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Embedded WASM size: {} bytes", CAD_CORE_WASM.len());
-    let bracket = Solid::new("bracket", 6, 12, 8);
-    let step_ap214 = bracket.export_step();
-    let stl_binary = bracket.export_stl(true);
+    let mut cad = OpenCad::initialize(Some(r#"{"eval_fuel_limit":50000000}"#))?;
+    cad.cdml(cdml_source)?;
+    let step_ap214 = cad.export_step()?;
+    let stl_binary = cad.export_stl(true)?;
     println!("STEP length: {}, STL length: {}", step_ap214.len(), stl_binary.len());
+    cad.clear();
+    Ok(())
 }
 ```
 

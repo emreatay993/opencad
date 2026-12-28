@@ -38,15 +38,15 @@ cdml(version="1.1", units="mm") {
 }
 ```
 
-## 3. Built-in Primitives & Operations
+## 3. Built-in Charts & Mathematical Operations
 - Built-in datum charts: `XY`, `XZ`, `YZ` (no `<chart>` boilerplate needed). Offset chart: `chart(id="c1", base="XY", offset="0 0 10");`.
 - 2D wire elements inside `wire(id="...", closed="true", role="outer|hole")`:
   - `polyline(pts="x0 y0; x1 y1; x2 y2; ...");` (closed loop)
   - `param-curve(id="c", param="t", domain="0 1", u-expr="cx+r*cos(2*PI*t)", v-expr="cy+r*sin(2*PI*t)");`
 - 3D B-Rep inside `brep(id="...")`:
   - Extrude: `sweep(id="sw", sketch="sk", cap-ends="true") { trajectory { translate(x="0", y="0", z-expr="h * v"); } }`
-  - Revolve: `revolve(id="rv", sketch="sk", axis="Y", angle="360");`
-  - Fillet: `fillet(id="f1", target="part", radius="2");`
+  - Revolve: `solid_revolve(sketch="sk", axis_origin="vec3(0,0,0)", axis_direction="vec3(0,0,1)", angle="360");`
+  - Fillet: `fillet(id="f1", edge-predicate="abs(tz) gt 0.99", radius-expr="2");`
 - Implicit SDF / TPMS inside `implicit(id="...")`:
   ```cdmlc
   implicit(id="lat") {
@@ -54,7 +54,7 @@ cdml(version="1.1", units="mm") {
     field(expr="abs_smooth(sin(2*PI*x/16)*cos(2*PI*y/16)+sin(2*PI*y/16)*cos(2*PI*z/16)+sin(2*PI*z/16)*cos(2*PI*x/16), 0.05) - 0.4");
   }
   ```
-- Booleans (`union|subtract|intersect`):
+- Booleans & Multi-Part Assemblies (`union|subtract|intersect`, `assembly`):
   ```cdmlc
   csg(id="final") { boolean(id="op1", op="subtract", left="part", right="cut_tool"); }
   ```

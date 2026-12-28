@@ -1,13 +1,15 @@
-# CDML v1.0 Examples Catalog
+# CDML v1.1 Examples Catalog
 
-OpenCAD ships a curated suite of **22 self-contained parametric `.cdml` models** across six engineering domains plus interactive multi-physics demos. Every example evaluates live inside `cad_kernel.wasm` with slider-responsive parameters, volume `<probe>` telemetry, and zero baked meshes.
+OpenCAD ships a curated suite of **26 self-contained watertight parametric `.cdml` models** across seven engineering domains (including multi-part `SE(3)` assemblies) plus interactive multi-physics and commercial configurator demos. Every example evaluates live inside `cad_kernel.wasm` (`openE = 0, nmE = 0`) with slider-responsive parameters, volume/mass `<probe>` telemetry, and zero baked meshes.
 
-## 1. Interactive Studio & Multi-Physics Highlights
+## 1. Interactive Studio, Assemblies & Multi-Physics Highlights
 
 | Model | Source | Geometry Formulations | Live Action |
 | :--- | :--- | :--- | :--- |
 | **Twisted Toroidal Ring (Default Studio)** | Built-in (`DEFAULT_TORUS_CDML`) | `0b10` Implicit SDF + Rvachev $C^1$ `r_intersect` + flat $z \ge 0$ print-bed base | <a href="/opencad/studio/" target="_self">Open in Studio ↗</a> |
-| **FEAScript × OpenCAD Cooling Plate & Disk** | [`examples/feascript-loop/`](/announcements/feascript-thermal-loop) | Closed-loop CDML `<sketch>` → 2D unstructured FEM thermal solve → `0x1F0000` field injection | [Launch Thermal Demo ↗](https://hassaanmaqsood.github.io/opencad/feascript-demo.html) |
+| **Bolted Flange Clamp Assembly** | <a href="/opencad/examples/assemblies/bolted_flange_clamp.cdml" target="_blank" rel="noopener">assemblies/bolted_flange_clamp.cdml</a> | Multi-part `<assembly>` (`<part>`, `<instance>`, coaxial/planar `<mate>`, BOM JSON, explode slider & multi-body AP214 `<step>`) | <a href="/opencad/studio/?cdml=/opencad/examples/assemblies/bolted_flange_clamp.cdml" target="_self">Open in Studio ↗</a> |
+| **Gear & Shaft Assembly** | <a href="/opencad/examples/assemblies/gear_shaft_assembly.cdml" target="_blank" rel="noopener">assemblies/gear_shaft_assembly.cdml</a> | Multi-part `<assembly>` with helical spur gear, stepped shaft, concentric/distance `<mate>` solver, per-part ANSI31 hatching & BOM | <a href="/opencad/studio/?cdml=/opencad/examples/assemblies/gear_shaft_assembly.cdml" target="_self">Open in Studio ↗</a> |
+| **FEAScript × OpenCAD Cooling Plate & Cantilever** | [`examples/feascript-loop/`](/announcements/feascript-thermal-loop) | Closed-loop CDML `<sketch>` → 2D unstructured FEM solve → `0x1F0000` field injection | [Launch Thermal Demo ↗](https://hassaanmaqsood.github.io/opencad/feascript-demo.html) |
 
 ## 2. Fabrication — Fasteners, Jigs, Fixtures & Mechanical Hardware (11)
 

@@ -1,6 +1,6 @@
 # OpenCAD
 
-### Parametric 3D CAD, Multi-Part Assemblies & Technical Drawings in ~504 KiB of Freestanding WebAssembly — Zero Backend, Zero COOP/COEP Required.
+### Parametric 3D CAD, Multi-Part Assemblies & Technical Drawings in ~517 KiB of Freestanding WebAssembly — Zero Backend, Zero COOP/COEP Required.
 
 > Compile declarative **CDML v1.1** (XML or concise **CDML-C**) into watertight manifold B-Rep solids, implicit TPMS fields, and **multi-part `SE(3)` mated assemblies** (`openE = 0, nmE = 0`), **multi-body AP214 STEP**, **binary & per-part STL**, **BOM JSON**, **4-layer HLR SVG/DXF**, and pure-Zig **per-part ANSI31 section & 3D cutaway PNGs** — in any browser, Node.js, Python, Rust, Linux CLI, or 1B-parameter AI agent.
 
@@ -8,7 +8,7 @@
 [![Commercial Configurator](https://img.shields.io/badge/Zero--COOP_Configurator-Live_Example-0A50A8?style=for-the-badge)](./examples/commercial-configurator/)
 [![FEAScript Loop Demo](https://img.shields.io/badge/FEAScript_FEM_Loop-Live_Demo-18181B?style=for-the-badge)](https://hassaanmaqsood.github.io/opencad/feascript-demo.html)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-green.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Zig Tests](https://img.shields.io/badge/Zig_Unit_Tests-229%2F229_Passed-brightgreen.svg)](./kernel-zig)
+[![Zig Tests](https://img.shields.io/badge/Zig_Unit_Tests-231%2F231_Passed-brightgreen.svg)](./kernel-zig)
 [![Verification Gates](https://img.shields.io/badge/Verification_Gates-All_10_Passed-success.svg)](./scripts/verify_gates.sh)
 
 <p align="center">
@@ -29,21 +29,21 @@
 <!-- BENCHMARKS:START -->
 ### Reproducible Peer-Kernel Benchmarks & Artifact Footprint
 
-> Fresh OpenCAD numbers measured with `node benchmarks/run-node.mjs --kernels opencad --runs 8 --warmup 2` ([`benchmarks/results/latest-node-opencad.json`](./benchmarks/results/latest-node-opencad.json)) and `zlib.brotliCompressSync` (quality 11). Peer baseline numbers from [Benchmarks Guide](./docs/guide/benchmarks.md) · Harness: [`benchmarks/`](./benchmarks/README.md).
+> Fresh OpenCAD numbers measured at commit `afb00ff` with `node benchmarks/run-node.mjs --kernels opencad --runs 25 --warmup 3` ([`benchmarks/results/latest-node-opencad.json`](./benchmarks/results/latest-node-opencad.json)) and `zlib.brotliCompressSync` (quality 11). Peer baseline numbers from [Benchmarks Guide](./docs/guide/benchmarks.md) · Harness: [`benchmarks/`](./benchmarks/README.md).
 
 | Engine | WASM Raw / Brotli-11 (KiB) | Node Cold-Start med / p95 (ms) | S1 PrimBoolean (ms / MB) | S2 ParamBracket (ms / MB) | S3 HelicalCoil (ms / MB) | S4 ImplicitTPMS (ms) | S5 FieldCoupled (ms) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **OpenCAD (Zig/WASM, `ReleaseFast`)** | **2189.1 / 477.8** | **10.62 / 13.52** | **531.8 / 565.7** (14.81 MB) | **147.3 / 154.1** (10.69 MB) | **18.82 / 19.35** (12.94 MB) | **198.6 / 354.5** | **562.8 / 581.9** |
-| **Manifold (C++/WASM)** | 588 / 194 | 13.17 / 23.59 | 99.36 / 109.0 (57.63 MB) | 16.58 / 18.61 (16 MB) | 18.65 / 20.30 (16 MB) | 1091.4 / 1264.8 (n=18) | N/A |
-| **OpenCASCADE.js (OCCT/WASM)** | 64320 / 11011 | 2204.0 / 38779.1 (n=6) | 2328.5 / 2735.5 (n=9) (64 MB) | 1228.8 / 1590.8 (n=16) (64 MB) | 18463.9 / 18607.8 (n=2) (132.75 MB) | N/A | N/A |
-| **OpenSCAD WASM** | 10812 / 2989 | 68.33 / 123.17 | 390.1 / 441.5 (n=10) (16 MB) | 151.3 / 175.0 (n=10) (16 MB) | 2311.8 / 2421.6 (n=5) (16 MB) | N/A | N/A |
+| **OpenCAD (Zig/WASM, `ReleaseFast`)** | **2389.7 / 516.7** | **11.10 / 17.54** | **508.4 / 566.0** (14.25 MB) | **138.0 / 150.3** (10.69 MB) | **36.84 / 37.56** (21.31 MB) | **251.4 / 260.4** | **644.8 / 741.2** |
+| **Manifold (C++/WASM)** | 587.8 / 169.3 | 9.43 / 18.16 | 85.92 / 104.0 (99.69 MB) | 15.45 / 17.58 (16.00 MB) | 16.94 / 17.66 (16.00 MB) | 950.2 / 1058.7 (n=31) | N/A |
+| **OpenCASCADE.js (OCCT/WASM)** | 64320 / 11011 | 1863.7 / 35794.3 (n=6) | 1953.4 / 2146.0 (n=16) (64 MB) | 984.9 / 1061.8 (n=31) (64 MB) | 16593.7 / 16726.2 (n=2) (132.75 MB) | N/A | N/A |
+| **OpenSCAD WASM** | 10812 / 2989 | 202.8 / 1966.8 | 689.9 / 1343.8 (n=27) (16 MB) | 217.5 / 2702.7 (n=32) (16 MB) | 1979.3 / 4130.2 (n=11) (16 MB) | N/A | N/A |
 
 | Artifact | Mode | Raw Size | Brotli-11 Size | Purpose |
 | :--- | :---: | :---: | :---: | :--- |
-| [`cad_kernel.wasm`](./web-app/public/cad_kernel.wasm) | `ReleaseFast` (`shared=true`, `128..8192` pages / 8–512 MiB) | `2,384,537 B` (`2,328.6 KiB`) | `516,161 B` (`504.1 KiB`) | Zero-copy `SharedArrayBuffer` Studio, Node, Python, Rust |
-| [`cad_kernel_single.wasm`](./web-app/public/cad_kernel_single.wasm) | `ReleaseFast` (`shared=false`, no `atomics`) | `2,384,605 B` (`2,328.7 KiB`) | `515,920 B` (`503.8 KiB`) | Standard browsers & SaaS embeds **without** COOP/COEP headers |
+| [`cad_kernel.wasm`](./web-app/public/cad_kernel.wasm) | `ReleaseFast` (`shared=true`, `128..8192` pages / 8–512 MiB) | `2,447,031 B` (`2,389.7 KiB`) | `529,080 B` (`516.7 KiB`) | Zero-copy `SharedArrayBuffer` Studio, Node, Python, Rust |
+| [`cad_kernel_single.wasm`](./web-app/public/cad_kernel_single.wasm) | `ReleaseFast` (`shared=false`, no `atomics`) | `2,447,099 B` (`2,389.7 KiB`) | `528,276 B` (`515.9 KiB`) | Standard browsers & SaaS embeds **without** COOP/COEP headers |
 
-*All **26/26** corpus models (including multi-part assemblies) pass exact watertight manifoldness (`openE = 0, nmE = 0, om = 0, degen = 0`), and OpenCAD runs **5.5× faster** than Manifold on `S4_ImplicitTPMS` while supporting closed-loop `0x1F0000` scalar-field coupling (`S5_FieldCoupled`).*
+*All **26/26** corpus models pass exact watertight manifoldness (`openE = 0, nmE = 0, om = 0, degen = 0`). OpenCAD hits **`0.035%` vol / `0.001%` area error** on `S2_ParamBracket`, **`0.571%` mesh error** (`0.000%` exact Pappus `<probe>` volume) on `S3_HelicalCoil`, uses **`7.0×` less peak RAM** than Manifold on `S1_PrimBoolean` (`14.25 MB` vs `99.69 MB`), and runs **`3.8×` faster** with **`5.3×` less RAM** than Manifold on `S4_ImplicitTPMS` while supporting closed-loop `0x1F0000` scalar-field coupling (`S5_FieldCoupled`). CI release artifacts apply `wasm-opt -Oz` while preserving `ReleaseFast` inner loops.*
 <!-- BENCHMARKS:END -->
 
 ---
@@ -58,9 +58,10 @@ Automatically selects `cad_kernel.wasm` (shared memory) or `cad_kernel_single.wa
 ```ts
 import { OpenCad } from '@open-cad/core';
 
-const cad = await OpenCad.init({ wasm: { shared: 'auto' }, kernel: { evalFuelLimit: 50_000_000 } });
-const part = cad.build(cdmlOrCdmlCSource); // builds once; all exports below do zero re-eval
+const cad = await OpenCad.initialize({ wasm: { shared: 'auto' }, kernel: { evalFuelLimit: 50_000_000 } });
+const part = cad.cdml(cdmlOrCdmlCSource); // builds once; all exports below do zero re-eval
 const { step, stl, cut3d, sec2d } = { step: part.toStep(), stl: part.toStl({ binary: true }), cut3d: part.toSection({ mode: 'cutaway3d', format: 'png' }), sec2d: part.toSection({ mode: '2d', format: 'png' }) };
+cad.clear();
 ```
 
 ### Python (`opencad` via `wasmtime`)
@@ -69,8 +70,9 @@ const { step, stl, cut3d, sec2d } = { step: part.toStep(), stl: part.toStl({ bin
 import opencad as cad
 
 with cad.OpenCad(config={"eval_fuel_limit": 50_000_000}) as engine:
-    part = engine.build(cdml_or_cdmlc_source)
+    part = engine.cdml(cdml_or_cdmlc_source)
     step, stl, cut_png = part.to_step(), part.to_stl(binary=True), part.to_section(mode="cutaway3d", format="png")
+    engine.clear()
 ```
 
 ### Rust (`opencad` with `--features wasmtime`)
@@ -78,9 +80,10 @@ with cad.OpenCad(config={"eval_fuel_limit": 50_000_000}) as engine:
 ```rust
 use opencad::OpenCad;
 
-let mut cad = OpenCad::init(Some(r#"{"eval_fuel_limit":50000000}"#))?;
-cad.build(cdml_source)?; // builds once; all exports below do zero re-eval
+let mut cad = OpenCad::initialize(Some(r#"{"eval_fuel_limit":50000000}"#))?;
+cad.cdml(cdml_source)?; // builds once; all exports below do zero re-eval
 let (step, cut_png) = (cad.export_step()?, cad.export_cutaway_3d_png([1.0, -1.0, 0.8], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 2.0, 45.0, 640, 480)?);
+cad.clear();
 ```
 
 ### Native Linux CLI (`opencad`)
@@ -182,10 +185,10 @@ Zero-heap freestanding C99/C++17 library in [`packages/edge-sdk/`](./packages/ed
 
 ## Current Limitations
 
-OpenCAD is actively developed and passes `229/229` native Zig zero-leak unit tests, all 10 verification gates, `15/15` Playwright E2E tests, and `26/26` watertight corpus models. Be aware of these real engineering boundaries today:
+OpenCAD is actively developed and passes `231/231` native Zig zero-leak unit tests, all 10 verification gates, `15/15` Playwright E2E tests, and `26/26` watertight corpus models. Be aware of these real engineering boundaries today:
 
 1. **Boolean Edge Cases & Fillet Complexity:**
-   Exact Shewchuk indirect-predicate Booleans guarantee watertight manifoldness on the 24-model corpus and explicitly guard coplanar/tangent degeneracies (`ERR_BOOLEAN_COPLANAR` / `ERR_BOOLEAN_TANGENT`). Multi-edge apex rolling-ball fillets and extreme variable-radius curvature transitions remain experimental.
+   Exact Shewchuk indirect-predicate Booleans with unified BVH reuse and balanced N-ary disjoint batching guarantee watertight manifoldness on the 26-model corpus and explicitly guard coplanar/tangent degeneracies (`ERR_BOOLEAN_COPLANAR` / `ERR_BOOLEAN_TANGENT`). Multi-edge apex rolling-ball fillets and extreme variable-radius curvature transitions remain experimental.
 2. **Nonlinear Sketch Constraints:**
    Householder QR and damped Gauss-Newton converge reliably on standard engineering profiles; heavily over-constrained sketches or near-collinear tangent chains can still fail to converge.
 3. **Standalone `cad_op_thread` C-ABI Stub:**
@@ -203,7 +206,7 @@ OpenCAD is actively developed and passes `229/229` native Zig zero-leak unit tes
 
 ```bash
 cd kernel-zig
-zig build test                        # 229/229 native zero-leak Zig unit tests
+zig build test                        # 231/231 native zero-leak Zig unit tests
 zig build -Doptimize=ReleaseFast      # cad_kernel.wasm + cad_kernel_single.wasm
 zig build cli -Doptimize=ReleaseFast  # headless native Linux opencad CLI
 
@@ -217,7 +220,7 @@ node scripts/test_commercial_configurator.mjs
 | :--- | :--- | :--- |
 | **Gate 0 / 0B** | Zero-Primitive & Anti-Cheat | Verifies zero hardcoded box/cylinder meshes and clean AST/symbols. |
 | **Gate 1** | WebAssembly Geometry | Verifies all geometry originates in WASM with zero JS fallbacks. |
-| **Gate 2** | Native Zig Tests | Runs `229/229` native unit tests with `std.testing.allocator` zero-leak checks. |
+| **Gate 2** | Native Zig Tests | Runs `231/231` native unit tests with `std.testing.allocator` zero-leak checks. |
 | **Gate 3 / 3B** | C-ABI & CDML Compiler | Tests C-ABI operators, normative CDML models, assertions, and parameter updates. |
 | **Gate 4** | Shared Memory | Verifies single `SharedArrayBuffer` memory contract and zero-copy transfer. |
 | **Gate 5** | Python Execution | Verifies Python builder and headless `wasmtime` evaluation. |

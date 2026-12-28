@@ -1,6 +1,6 @@
 # OpenCAD Architecture & Technical Reference
 
-OpenCAD is an open-source computational engineering and parametric CAD platform. It combines a zero-primitive mathematical kernel, CDML v1.0, a shared WebAssembly memory map, and SDKs for TypeScript, Python, and Rust.
+OpenCAD is an open-source computational engineering and parametric CAD platform. It combines a zero-primitive mathematical kernel, CDML v1.1 (XML and compact CDML-C), multi-part `SE(3)` assemblies, a shared WebAssembly memory map (with single-threaded non-COOP/COEP fallback), `a3drlib` headless CPU drafting, and SDKs for TypeScript, Python, Rust, and embedded C/C++.
 
 ## 1. System Topology & Layered Architecture
 
@@ -58,7 +58,7 @@ OpenCAD is an open-source computational engineering and parametric CAD platform.
 
 ### 2.1 Deterministic Shared Memory Map (`kernel-zig/src/memory_map.zig`)
 
-All WASM modules share a single `WebAssembly.Memory({ initial: 128, maximum: 2048, shared: true })` instance (configurable via `opencad.config.json`). The kernel pins fixed regions below `wasm.global_base = 0x600000`:
+Shared-memory hosts share a single `WebAssembly.Memory({ initial: 128, maximum: 8192, shared: true })` instance (8 MiB–512 MiB, configurable via `opencad.config.json` and `cad_kernel_init_with_config`), while non-COOP/COEP hosts automatically load `cad_kernel_single.wasm` (`shared: false`). The kernel pins fixed regions below `wasm.global_base = 0x600000`:
 
 | Offset Range | Constant | Purpose |
 | :--- | :--- | :--- |
