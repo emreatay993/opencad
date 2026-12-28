@@ -377,6 +377,7 @@ pub const BRepSolid = struct {
     genus: usize = 0,
     shells: usize = 1,
     is_exact_medial_shell: bool = false,
+    sliver_clean_done: bool = false,
     exact_volume_override: ?f64 = null,
     bvh: ?*BrepBvh = null,
     allocator: std.mem.Allocator,
@@ -425,6 +426,7 @@ pub const BRepSolid = struct {
         copy.genus = self.genus;
         copy.shells = self.shells;
         copy.is_exact_medial_shell = self.is_exact_medial_shell;
+        copy.sliver_clean_done = self.sliver_clean_done;
         copy.exact_volume_override = self.exact_volume_override;
         try copy.vertices.appendSlice(allocator, self.vertices.items);
         try copy.normals.appendSlice(allocator, self.normals.items);
@@ -5292,14 +5294,489 @@ pub fn materializePeriodicPackToBrep(allocator: std.mem.Allocator, handle: u64) 
     try solid_brep_store.put(handle, brep);
 }
 
+const SolidAabb = struct {
+    min: Vec3d,
+    max: Vec3d,
+    valid: bool,
+};
+
+fn computeSolidAabb(s: *const BRepSolid) SolidAabb {
+    if (s.vertices.items.len == 0 or s.indices.items.len < 3) {
+        return .{ .min = Vec3d.zero(), .max = Vec3d.zero(), .valid = false };
+    }
+    var bmin = Vec3d.init(1e30, 1e30, 1e30);
+    var bmax = Vec3d.init(-1e30, -1e30, -1e30);
+    for (s.vertices.items) |v| {
+        bmin.x = @min(bmin.x, v.x);
+        bmin.y = @min(bmin.y, v.y);
+        bmin.z = @min(bmin.z, v.z);
+        bmax.x = @max(bmax.x, v.x);
+        bmax.y = @max(bmax.y, v.y);
+        bmax.z = @max(bmax.z, v.z);
+    }
+    return .{ .min = bmin, .max = bmax, .valid = true };
+}
+
+fn isStrictlyDisjointAabb(a: SolidAabb, b: SolidAabb, pad: f64) bool {
+    if (!a.valid or !b.valid) return true;
+    return a.max.x + pad < b.min.x or b.max.x + pad < a.min.x or
+        a.max.y + pad < b.min.y or b.max.y + pad < a.min.y or
+        a.max.z + pad < b.min.z or b.max.z + pad < a.min.z;
+}
+
+/// O(N) fast concatenation of two strictly AABB-disjoint closed 2-manifold solids,
+/// preserving exact per-triangle 192-bit TopoIds, curvatures, and part IDs.
+fn concatDisjointSolids(
+    allocator: std.mem.Allocator,
+    a: *const BRepSolid,
+    b: *const BRepSolid,
+    out_solid_id: u32,
+) !BRepSolid {
+    var out = try a.clone(allocator, out_solid_id);
+    errdefer out.deinit();
+    const v_off: u32 = @intCast(out.vertices.items.len);
+    const ta_cnt = out.indices.items.len / 3;
+    const tb_cnt = b.indices.items.len / 3;
+
+    try out.vertices.appendSlice(allocator, b.vertices.items);
+    try out.normals.appendSlice(allocator, b.normals.items);
+    try out.indices.ensureUnusedCapacity(allocator, b.indices.items.len);
+    for (b.indices.items) |idx| {
+        out.indices.appendAssumeCapacity(idx + v_off);
+    }
+    if (b.triangle_to_topo_id.items.len == tb_cnt) {
+        try out.triangle_to_topo_id.appendSlice(allocator, b.triangle_to_topo_id.items);
+    } else {
+        const fb_tid = makeTopoId(b.solid_id, SUBSHAPE_FACE, 1);
+        for (0..tb_cnt) |_| try out.triangle_to_topo_id.append(allocator, fb_tid);
+    }
+    if (out.triangle_curvatures.items.len > 0 or b.triangle_curvatures.items.len > 0) {
+        while (out.triangle_curvatures.items.len < ta_cnt) {
+            try out.triangle_curvatures.append(allocator, .{});
+        }
+        for (0..tb_cnt) |t| {
+            try out.triangle_curvatures.append(allocator, b.getCurvature(t));
+        }
+    }
+    if (out.triangle_part_ids.items.len > 0 or b.triangle_part_ids.items.len > 0) {
+        while (out.triangle_part_ids.items.len < ta_cnt) {
+            try out.triangle_part_ids.append(allocator, 0);
+        }
+        for (0..tb_cnt) |t| {
+            const pid: u16 = if (t < b.triangle_part_ids.items.len) b.triangle_part_ids.items[t] else 0;
+            try out.triangle_part_ids.append(allocator, pid);
+        }
+    }
+    out.shells += b.shells;
+    out.genus += b.genus;
+    out.sliver_clean_done = a.sliver_clean_done and b.sliver_clean_done;
+    out.exact_volume_override = null;
+    out.invalidateBvh();
+    return out;
+}
+
+fn collectUnionLeaves(allocator: std.mem.Allocator, h: u64, out_handles: *std.ArrayList(u64)) !void {
+    if ((h >> 62) == 0b01 and !solid_brep_store.contains(h)) {
+        if (csg_store.get(h)) |cn| {
+            if (cn.op == 0 and cn.left != cn.right) {
+                try collectUnionLeaves(allocator, cn.left, out_handles);
+                try collectUnionLeaves(allocator, cn.right, out_handles);
+                return;
+            }
+        }
+    }
+    try out_handles.append(allocator, h);
+}
+
+fn collectSubtractChain(allocator: std.mem.Allocator, h: u64, base_out: *u64, tools_out: *std.ArrayList(u64)) !void {
+    if ((h >> 62) == 0b01 and !solid_brep_store.contains(h)) {
+        if (csg_store.get(h)) |cn| {
+            if (cn.op == 1 and cn.left != cn.right) {
+                try collectSubtractChain(allocator, cn.left, base_out, tools_out);
+                try tools_out.append(allocator, cn.right);
+                return;
+            }
+        }
+    }
+    base_out.* = h;
+}
+
+const CsgEvalError = error{
+    OutOfMemory,
+    FuelExceeded,
+    BooleanCoplanarOverlap,
+    BooleanTangentContact,
+};
+
+fn evalBinaryPair(
+    allocator: std.mem.Allocator,
+    left_mesh: *const BRepSolid,
+    right_mesh: *const BRepSolid,
+    op: u32,
+    left_h: u64,
+    right_h: u64,
+    solid_id: u32,
+    is_root: bool,
+    both_pure_brep: bool,
+) CsgEvalError!BRepSolid {
+    const bb_a = computeSolidAabb(left_mesh);
+    const bb_b = computeSolidAabb(right_mesh);
+    if (isStrictlyDisjointAabb(bb_a, bb_b, 1e-4)) {
+        return switch (op) {
+            0 => try concatDisjointSolids(allocator, left_mesh, right_mesh, solid_id),
+            1 => try left_mesh.clone(allocator, solid_id),
+            else => BRepSolid.init(allocator, solid_id),
+        };
+    }
+    return mesh_boolean.booleanArrangeOpts(allocator, left_mesh, right_mesh, op, left_h, right_h, solid_id, .{
+        .run_full_sliver_cleanup = is_root,
+        .check_degenerate_contact = both_pure_brep,
+    }) catch |err| {
+        if (err == error.FuelExceeded) {
+            last_brep_status = 0x0511;
+        }
+        return err;
+    };
+}
+
+/// Evaluates an N-ary union of handles using connected AABB components, balanced binary tree
+/// reduction within each overlapping component, and O(N) concatenation across disjoint components.
+fn materializeBatchUnion(
+    allocator: std.mem.Allocator,
+    handles: []const u64,
+    out_solid_id: u32,
+    is_root: bool,
+) CsgEvalError!BRepSolid {
+    const n = handles.len;
+    if (n == 0) return BRepSolid.init(allocator, out_solid_id);
+
+    // Ensure every leaf is materialized first
+    var transient_meshes: std.ArrayList(?BRepSolid) = .empty;
+    defer {
+        for (transient_meshes.items) |*tm| {
+            if (tm.*) |*s| s.deinit();
+        }
+        transient_meshes.deinit(allocator);
+    }
+    try transient_meshes.ensureTotalCapacity(allocator, n);
+
+    const LeafItem = struct {
+        h: u64,
+        mesh: *const BRepSolid,
+        aabb: SolidAabb,
+        pure_brep: bool,
+    };
+    var items: std.ArrayList(LeafItem) = .empty;
+    defer items.deinit(allocator);
+
+    for (handles) |lh| {
+        var tmp: ?BRepSolid = null;
+        if ((lh >> 62) == 0b01) {
+            if (csg_store.get(lh)) |l_node| {
+                try materializeCsgNodeImpl(allocator, lh, l_node, false);
+            }
+        } else if ((lh >> 62) == 0b10) {
+            const has_stored = if (solid_brep_store.getPtr(lh)) |ex| ex.indices.items.len > 0 else false;
+            if (!has_stored) {
+                if (implicit_field.periodic_pack_store.getPtr(lh)) |pack| {
+                    tmp = try buildBrepFromPeriodicPack(allocator, lh, pack);
+                }
+            }
+        }
+        try transient_meshes.append(allocator, tmp);
+        const m_ptr: ?*const BRepSolid = if (transient_meshes.items[transient_meshes.items.len - 1]) |*s|
+            s
+        else
+            solid_brep_store.getPtr(lh);
+        if (m_ptr) |mp| {
+            if (mp.indices.items.len >= 3) {
+                try items.append(allocator, .{
+                    .h = lh,
+                    .mesh = mp,
+                    .aabb = computeSolidAabb(mp),
+                    .pure_brep = (lh >> 62) == 0b00,
+                });
+            }
+        }
+    }
+
+    const m = items.items.len;
+    if (m == 0) return BRepSolid.init(allocator, out_solid_id);
+    if (m == 1) return try items.items[0].mesh.clone(allocator, out_solid_id);
+
+    // Union-Find to partition leaves into AABB-overlapping connected components
+    const parent = try allocator.alloc(usize, m);
+    defer allocator.free(parent);
+    for (0..m) |i| parent[i] = i;
+    const findRoot = struct {
+        fn f(p: []usize, x: usize) usize {
+            var cur = x;
+            while (p[cur] != cur) {
+                p[cur] = p[p[cur]];
+                cur = p[cur];
+            }
+            return cur;
+        }
+    }.f;
+
+    for (0..m) |i| {
+        for (i + 1..m) |j| {
+            if (!isStrictlyDisjointAabb(items.items[i].aabb, items.items[j].aabb, 1e-4)) {
+                const ri = findRoot(parent, i);
+                const rj = findRoot(parent, j);
+                if (ri != rj) parent[rj] = ri;
+            }
+        }
+    }
+
+    // Collect distinct component roots
+    var comp_roots: std.ArrayList(usize) = .empty;
+    defer comp_roots.deinit(allocator);
+    for (0..m) |i| {
+        const r = findRoot(parent, i);
+        var seen = false;
+        for (comp_roots.items) |cr| {
+            if (cr == r) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) try comp_roots.append(allocator, r);
+    }
+
+    // Reduce each connected component with a spatially balanced binary tree
+    var comp_results: std.ArrayList(BRepSolid) = .empty;
+    defer {
+        for (comp_results.items) |*cs| cs.deinit();
+        comp_results.deinit(allocator);
+    }
+
+    for (comp_roots.items) |cr| {
+        var comp_idx: std.ArrayList(usize) = .empty;
+        defer comp_idx.deinit(allocator);
+        for (0..m) |i| {
+            if (findRoot(parent, i) == cr) {
+                try comp_idx.append(allocator, i);
+            }
+        }
+
+        if (comp_idx.items.len == 1) {
+            try comp_results.append(allocator, try items.items[comp_idx.items[0]].mesh.clone(allocator, out_solid_id));
+            continue;
+        }
+
+        // Sort component leaves by AABB volume ascending and pack into maximal mutually AABB-disjoint
+        // independent-set groups (O(N) concatenation per group -> collapses star-topology unions like
+        // plate + 6 disjoint bosses/ribs into 1-2 real booleans instead of 6).
+        const VolSortCtx = struct {
+            all_items: []const LeafItem,
+            fn lt(ctx: @This(), a: usize, b: usize) bool {
+                const ba = ctx.all_items[a].aabb;
+                const bb = ctx.all_items[b].aabb;
+                const va = (ba.max.x - ba.min.x) * (ba.max.y - ba.min.y) * (ba.max.z - ba.min.z);
+                const vb = (bb.max.x - bb.min.x) * (bb.max.y - bb.min.y) * (bb.max.z - bb.min.z);
+                return va < vb;
+            }
+        };
+        std.mem.sort(usize, comp_idx.items, VolSortCtx{ .all_items = items.items }, VolSortCtx.lt);
+
+        const TreeNode = struct {
+            solid: BRepSolid,
+            h: u64,
+            pure_brep: bool,
+        };
+        var level: std.ArrayList(TreeNode) = .empty;
+        defer {
+            for (level.items) |*tn| tn.solid.deinit();
+            level.deinit(allocator);
+        }
+
+        // Greedy graph-coloring into mutually AABB-disjoint groups
+        var groups: std.ArrayList(std.ArrayList(usize)) = .empty;
+        defer {
+            for (groups.items) |*g| g.deinit(allocator);
+            groups.deinit(allocator);
+        }
+        for (comp_idx.items) |ii| {
+            const bb = items.items[ii].aabb;
+            var placed = false;
+            for (groups.items) |*g| {
+                var disjoint_all = true;
+                for (g.items) |gj| {
+                    if (!isStrictlyDisjointAabb(bb, items.items[gj].aabb, 1e-4)) {
+                        disjoint_all = false;
+                        break;
+                    }
+                }
+                if (disjoint_all) {
+                    try g.append(allocator, ii);
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed) {
+                var ng: std.ArrayList(usize) = .empty;
+                try ng.append(allocator, ii);
+                try groups.append(allocator, ng);
+            }
+        }
+
+        for (groups.items) |g| {
+            var acc = try items.items[g.items[0]].mesh.clone(allocator, out_solid_id);
+            errdefer acc.deinit();
+            var gh = items.items[g.items[0]].h;
+            var gpure = items.items[g.items[0]].pure_brep;
+            for (g.items[1..]) |gi| {
+                const next_acc = try concatDisjointSolids(allocator, &acc, items.items[gi].mesh, out_solid_id);
+                acc.deinit();
+                acc = next_acc;
+                if ((items.items[gi].h >> 62) == 0b10) gh = items.items[gi].h;
+                gpure = gpure and items.items[gi].pure_brep;
+            }
+            try level.append(allocator, .{ .solid = acc, .h = gh, .pure_brep = gpure });
+        }
+
+        while (level.items.len > 1) {
+            var next_level: std.ArrayList(TreeNode) = .empty;
+            errdefer {
+                for (next_level.items) |*tn| tn.solid.deinit();
+                next_level.deinit(allocator);
+            }
+            const is_final_merge = (level.items.len == 2);
+            var idx: usize = 0;
+            while (idx < level.items.len) {
+                if (idx + 1 < level.items.len) {
+                    const a_node = &level.items[idx];
+                    const b_node = &level.items[idx + 1];
+                    const merged = try evalBinaryPair(
+                        allocator,
+                        &a_node.solid,
+                        &b_node.solid,
+                        0,
+                        a_node.h,
+                        b_node.h,
+                        out_solid_id,
+                        is_root and is_final_merge,
+                        a_node.pure_brep and b_node.pure_brep,
+                    );
+                    try next_level.append(allocator, .{
+                        .solid = merged,
+                        .h = if ((a_node.h >> 62) == 0b10) a_node.h else b_node.h,
+                        .pure_brep = a_node.pure_brep and b_node.pure_brep,
+                    });
+                    idx += 2;
+                } else {
+                    // Carry odd node directly into next level without re-copying
+                    try next_level.append(allocator, level.items[idx]);
+                    level.items[idx].solid = BRepSolid.init(allocator, out_solid_id);
+                    idx += 1;
+                }
+            }
+            for (level.items) |*tn| tn.solid.deinit();
+            level.deinit(allocator);
+            level = next_level;
+        }
+        try comp_results.append(allocator, level.items[0].solid);
+        level.items[0].solid = BRepSolid.init(allocator, out_solid_id);
+    }
+
+    // Concatenate all strictly disjoint component meshes in O(N)
+    if (comp_results.items.len == 1) {
+        const res = comp_results.items[0];
+        comp_results.items[0] = BRepSolid.init(allocator, out_solid_id);
+        return res;
+    }
+
+    var acc = comp_results.items[0];
+    comp_results.items[0] = BRepSolid.init(allocator, out_solid_id);
+    errdefer acc.deinit();
+    for (comp_results.items[1..]) |*cs| {
+        const next_acc = try concatDisjointSolids(allocator, &acc, cs, out_solid_id);
+        acc.deinit();
+        acc = next_acc;
+    }
+    return acc;
+}
+
 /// Resolves a CSG node into an evaluated mesh stored in `solid_brep_store[handle]`,
-/// running exact symbolic indirect-predicate mesh arrangement + 2D CDT + SSI seam projection (§9.1–§9.4).
+/// running exact symbolic indirect-predicate mesh arrangement + 2D CDT + SSI seam projection (§9.1–§9.4),
+/// with balanced-tree N-ary batching for associative Union and Subtract chains.
 pub fn materializeCsgNode(
     allocator: std.mem.Allocator,
     handle: u64,
     node: CsgNode,
-) !void {
+) CsgEvalError!void {
+    return materializeCsgNodeImpl(allocator, handle, node, true);
+}
+
+fn materializeCsgNodeImpl(
+    allocator: std.mem.Allocator,
+    handle: u64,
+    node: CsgNode,
+    is_root: bool,
+) CsgEvalError!void {
     if (solid_brep_store.contains(handle)) return;
+    const solid_id: u32 = @intCast(handle & 0xFFFFFFFF);
+
+    // Fast associative N-ary Union chain flattening: ((A U B) U C ...) -> BatchUnion([A, B, C, ...])
+    if (node.op == 0 and node.left != node.right) {
+        var union_leaves: std.ArrayList(u64) = .empty;
+        defer union_leaves.deinit(allocator);
+        try collectUnionLeaves(allocator, handle, &union_leaves);
+        if (union_leaves.items.len >= 3) {
+            const batched = try materializeBatchUnion(allocator, union_leaves.items, solid_id, is_root);
+            try solid_brep_store.put(handle, batched);
+            return;
+        }
+    }
+
+    // Fast associative Subtract chain normalization: (((A \ H1) \ H2) ... \ Hk) -> A \ BatchUnion([H1..Hk])
+    if (node.op == 1 and node.left != node.right) {
+        var base_h: u64 = 0;
+        var tool_handles: std.ArrayList(u64) = .empty;
+        defer tool_handles.deinit(allocator);
+        try collectSubtractChain(allocator, handle, &base_h, &tool_handles);
+        if (tool_handles.items.len >= 2) {
+            var tmp_base: ?BRepSolid = null;
+            defer if (tmp_base) |*tb| tb.deinit();
+            if ((base_h >> 62) == 0b01) {
+                if (csg_store.get(base_h)) |b_node| {
+                    try materializeCsgNodeImpl(allocator, base_h, b_node, false);
+                }
+            } else if ((base_h >> 62) == 0b10) {
+                const has_stored = if (solid_brep_store.getPtr(base_h)) |ex| ex.indices.items.len > 0 else false;
+                if (!has_stored) {
+                    if (implicit_field.periodic_pack_store.getPtr(base_h)) |pack| {
+                        tmp_base = try buildBrepFromPeriodicPack(allocator, base_h, pack);
+                    }
+                }
+            }
+            const base_mesh: ?*const BRepSolid = if (tmp_base) |*tb| tb else solid_brep_store.getPtr(base_h);
+            if (base_mesh) |bm| {
+                if (bm.indices.items.len >= 3) {
+                    var merged_tools = try materializeBatchUnion(allocator, tool_handles.items, solid_id, false);
+                    defer merged_tools.deinit();
+                    var all_tools_pure_brep = (base_h >> 62) == 0b00;
+                    var tool_tag_h: u64 = tool_handles.items[0];
+                    for (tool_handles.items) |th| {
+                        if ((th >> 62) != 0b00) all_tools_pure_brep = false;
+                        if ((th >> 62) == 0b10) tool_tag_h = th;
+                    }
+                    var out = if (merged_tools.indices.items.len >= 3)
+                        try evalBinaryPair(allocator, bm, &merged_tools, 1, base_h, tool_tag_h, solid_id, is_root, all_tools_pure_brep)
+                    else
+                        try bm.clone(allocator, solid_id);
+                    errdefer out.deinit();
+                    if (out.indices.items.len == 0) {
+                        out.deinit();
+                        out = try bm.clone(allocator, solid_id);
+                    }
+                    try solid_brep_store.put(handle, out);
+                    return;
+                }
+            }
+        }
+    }
 
     var tmp_left: ?BRepSolid = null;
     defer if (tmp_left) |*tl| tl.deinit();
@@ -5309,7 +5786,7 @@ pub fn materializeCsgNode(
     // Ensure children are materialized first (keep large Regime-2 periodic expansions transient to bound peak memory)
     if ((node.left >> 62) == 0b01) {
         if (csg_store.get(node.left)) |l_node| {
-            try materializeCsgNode(allocator, node.left, l_node);
+            try materializeCsgNodeImpl(allocator, node.left, l_node, false);
         }
     } else if ((node.left >> 62) == 0b10) {
         const has_stored = if (solid_brep_store.getPtr(node.left)) |ex| ex.indices.items.len > 0 else false;
@@ -5321,7 +5798,7 @@ pub fn materializeCsgNode(
     }
     if ((node.right >> 62) == 0b01) {
         if (csg_store.get(node.right)) |r_node| {
-            try materializeCsgNode(allocator, node.right, r_node);
+            try materializeCsgNodeImpl(allocator, node.right, r_node, false);
         }
     } else if ((node.right >> 62) == 0b10 and node.right != node.left) {
         const has_stored = if (solid_brep_store.getPtr(node.right)) |ex| ex.indices.items.len > 0 else false;
@@ -5341,30 +5818,10 @@ pub fn materializeCsgNode(
         solid_brep_store.getPtr(node.right);
 
     const both_pure_brep = ((node.left >> 62) == 0b00 and (node.right >> 62) == 0b00);
-    if (both_pure_brep and left_mesh != null and right_mesh != null and node.right != node.left) {
-        const contact = detectDegenerateBooleanContact(left_mesh.?, right_mesh.?, node.op);
-        switch (contact) {
-            .coplanar_overlap => {
-                last_brep_status = ERR_BOOLEAN_COPLANAR;
-                return error.BooleanCoplanarOverlap;
-            },
-            .tangent_contact, .vertex_touch => {
-                last_brep_status = ERR_BOOLEAN_TANGENT;
-                return error.BooleanTangentContact;
-            },
-            .none => {},
-        }
-    }
 
-    const solid_id: u32 = @intCast(handle & 0xFFFFFFFF);
     var out = if (left_mesh != null and right_mesh != null and node.right != node.left and
         left_mesh.?.indices.items.len > 0 and right_mesh.?.indices.items.len > 0)
-        mesh_boolean.booleanArrange(allocator, left_mesh.?, right_mesh.?, node.op, node.left, node.right, solid_id) catch |err| {
-            if (err == error.FuelExceeded) {
-                last_brep_status = 0x0511;
-            }
-            return err;
-        }
+        try evalBinaryPair(allocator, left_mesh.?, right_mesh.?, node.op, node.left, node.right, solid_id, is_root, both_pure_brep)
     else if (left_mesh) |lm| blk: {
         if (node.op == 2 and node.right != node.left and (right_mesh == null or right_mesh.?.indices.items.len == 0)) {
             break :blk BRepSolid.init(allocator, solid_id);
@@ -7015,7 +7472,9 @@ pub fn registerImportedBrep(solid_in: BRepSolid) !u64 {
     return handle;
 }
 
-pub fn solid_boolean(
+/// Registers a lazy CSG tree node without immediately materializing its mesh,
+/// allowing associative Union and Subtract chains to be flattened and batch-evaluated at the root.
+pub fn solid_boolean_lazy(
     bool_op: u32,
     solid_a: u64,
     solid_b: u64,
@@ -7029,9 +7488,19 @@ pub fn solid_boolean(
     const id = next_solid_id;
     next_solid_id += 1;
 
-    // Rule 4: bits [63:62] == 0b01 for CSG Tree Node
     const handle: u64 = (@as(u64, 0b01) << 62) | @as(u64, id);
     csg_store.put(handle, node) catch return 0;
+    return handle;
+}
+
+pub fn solid_boolean(
+    bool_op: u32,
+    solid_a: u64,
+    solid_b: u64,
+) u64 {
+    const handle = solid_boolean_lazy(bool_op, solid_a, solid_b);
+    if (handle == 0) return 0;
+    const node = csg_store.get(handle).?;
     materializeCsgNode(memory.persistent_allocator, handle, node) catch |err| {
         _ = csg_store.remove(handle);
         if (err != error.BooleanCoplanarOverlap and err != error.BooleanTangentContact) {
@@ -7408,4 +7877,94 @@ test "B-Rep degenerate contact guards classify coplanar overlap, tangent contact
     );
     defer solid_free(h_pen);
     try std.testing.expectEqual(DegenerateContactKind.none, detectDegenerateBooleanContact(mesh_a, solid_brep_store.getPtr(h_pen).?, 1));
+}
+
+test "balanced batch CSG preserves TopoIds, watertightness, and exact volume vs sequential booleans" {
+    const allocator = std.testing.allocator;
+    const steps_plate = [_]TrajectoryStep{
+        .{ .v = 0.0, .translation = Vec3d.init(0, 0, 0), .axis = Vec3d.init(0, 0, 1), .angle_rad = 0 },
+        .{ .v = 1.0, .translation = Vec3d.init(0, 0, 10), .axis = Vec3d.init(0, 0, 1), .angle_rad = 0 },
+    };
+    const steps_hole = [_]TrajectoryStep{
+        .{ .v = 0.0, .translation = Vec3d.init(0, 0, -2), .axis = Vec3d.init(0, 0, 1), .angle_rad = 0 },
+        .{ .v = 1.0, .translation = Vec3d.init(0, 0, 12), .axis = Vec3d.init(0, 0, 1), .angle_rad = 0 },
+    };
+    const plate_pts = [_]ProfileEdgeSample2D{
+        .{ .u = 0, .v = 0, .curve_hash = 10 },
+        .{ .u = 60, .v = 0, .curve_hash = 11 },
+        .{ .u = 60, .v = 20, .curve_hash = 12 },
+        .{ .u = 0, .v = 20, .curve_hash = 13 },
+    };
+    const h_plate = try sweepProfileLoopsSE3(
+        allocator, 501, 502,
+        Vec3d.init(0, 0, 0), Vec3d.init(1, 0, 0), Vec3d.init(0, 1, 0),
+        .{ .wire_id = "plate", .is_hole = false, .points = &plate_pts }, &[_]ProfileLoop2D{}, &steps_plate, true,
+    );
+    defer solid_free(h_plate);
+
+    const makeSquareHole = struct {
+        fn build(a: std.mem.Allocator, fhash: u64, cx: f64, cy: f64, stp: []const TrajectoryStep) !u64 {
+            const pts = [_]ProfileEdgeSample2D{
+                .{ .u = cx - 3.0, .v = cy - 3.0, .curve_hash = fhash + 1 },
+                .{ .u = cx + 3.0, .v = cy - 3.0, .curve_hash = fhash + 2 },
+                .{ .u = cx + 3.0, .v = cy + 3.0, .curve_hash = fhash + 3 },
+                .{ .u = cx - 3.0, .v = cy + 3.0, .curve_hash = fhash + 4 },
+            };
+            return sweepProfileLoopsSE3(
+                a, fhash, fhash + 100,
+                Vec3d.init(0, 0, 0), Vec3d.init(1, 0, 0), Vec3d.init(0, 1, 0),
+                .{ .wire_id = "hole", .is_hole = false, .points = &pts }, &[_]ProfileLoop2D{}, stp, true,
+            );
+        }
+    }.build;
+
+    const h1 = try makeSquareHole(allocator, 600, 12.0, 10.0, &steps_hole);
+    defer solid_free(h1);
+    const h2 = try makeSquareHole(allocator, 700, 30.0, 10.0, &steps_hole);
+    defer solid_free(h2);
+    const h3 = try makeSquareHole(allocator, 800, 48.0, 10.0, &steps_hole);
+    defer solid_free(h3);
+
+    // Sequential eager booleans
+    const seq1 = solid_boolean(1, h_plate, h1);
+    defer solid_free(seq1);
+    const seq2 = solid_boolean(1, seq1, h2);
+    defer solid_free(seq2);
+    const seq3 = solid_boolean(1, seq2, h3);
+    defer solid_free(seq3);
+    try std.testing.expect(seq3 != 0);
+
+    // Lazy batched subtract chain: ((plate \ h1) \ h2) \ h3 -> plate \ BatchUnion(h1, h2, h3)
+    const laz1 = solid_boolean_lazy(1, h_plate, h1);
+    defer solid_free(laz1);
+    const laz2 = solid_boolean_lazy(1, laz1, h2);
+    defer solid_free(laz2);
+    const laz3 = solid_boolean_lazy(1, laz2, h3);
+    defer solid_free(laz3);
+    try materializeCsgNode(memory.persistent_allocator, laz3, csg_store.get(laz3).?);
+
+    const m_seq = solid_brep_store.getPtr(seq3).?;
+    const m_bat = solid_brep_store.getPtr(laz3).?;
+
+    // Exact expected volume = 60*20*10 - 3*(6*6*10) = 12000 - 1080 = 10920 mm^3
+    const v_seq = m_seq.computeEnclosedVolume();
+    const v_bat = m_bat.computeEnclosedVolume();
+    try std.testing.expectApproxEqAbs(@as(f64, 10920.0), v_seq, 1e-4);
+    try std.testing.expectApproxEqAbs(v_seq, v_bat, 1e-4);
+    try std.testing.expect(m_bat.sliver_clean_done);
+
+    // Verify surviving 192-bit TopoId feature hashes match identically between sequential & batched CSG
+    var seq_tids = std.AutoHashMap([3]u64, void).init(allocator);
+    defer seq_tids.deinit();
+    for (m_seq.triangle_to_topo_id.items) |tid| try seq_tids.put(tid.words, {});
+
+    var bat_tids = std.AutoHashMap([3]u64, void).init(allocator);
+    defer bat_tids.deinit();
+    for (m_bat.triangle_to_topo_id.items) |tid| try bat_tids.put(tid.words, {});
+
+    try std.testing.expectEqual(seq_tids.count(), bat_tids.count());
+    var it = seq_tids.keyIterator();
+    while (it.next()) |k| {
+        try std.testing.expect(bat_tids.contains(k.*));
+    }
 }

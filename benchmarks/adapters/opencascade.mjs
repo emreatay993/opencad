@@ -92,19 +92,54 @@ function measureOcctShape(oc, shape, keep) {
   const loc = keep(new oc.TopLoc_Location_1());
   let triangleCount = 0;
   let vertexCount = 0;
+  let meshVol6 = 0;
+  let meshArea = 0;
   while (fexp.More()) {
     const face = oc.TopoDS.Face_1(fexp.Current());
     const tri = oc.BRep_Tool.Triangulation(face, loc);
     if (!tri.IsNull()) {
       const tObj = tri.get();
-      triangleCount += tObj.NbTriangles();
-      vertexCount += tObj.NbNodes();
+      const nbT = tObj.NbTriangles();
+      const nbN = tObj.NbNodes();
+      triangleCount += nbT;
+      vertexCount += nbN;
+      const trsf = loc.Transformation();
+      const reversed = face.Orientation_1() === oc.TopAbs_Orientation.TopAbs_REVERSED;
+      for (let ti = 1; ti <= nbT; ti++) {
+        const t = tObj.Triangle(ti);
+        const i1 = t.Value(1);
+        const i2 = reversed ? t.Value(3) : t.Value(2);
+        const i3 = reversed ? t.Value(2) : t.Value(3);
+        const p1 = tObj.Node(i1).Transformed(trsf);
+        const p2 = tObj.Node(i2).Transformed(trsf);
+        const p3 = tObj.Node(i3).Transformed(trsf);
+        const x0 = p1.X(), y0 = p1.Y(), z0 = p1.Z();
+        const x1 = p2.X(), y1 = p2.Y(), z1 = p2.Z();
+        const x2 = p3.X(), y2 = p3.Y(), z2 = p3.Z();
+        meshVol6 += x0 * (y1 * z2 - z1 * y2) - y0 * (x1 * z2 - z1 * x2) + z0 * (x1 * y2 - y1 * x2);
+        const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+        const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+        const cx = uy * vz - uz * vy;
+        const cy = uz * vx - ux * vz;
+        const cz = ux * vy - uy * vx;
+        meshArea += 0.5 * Math.hypot(cx, cy, cz);
+        p1.delete(); p2.delete(); p3.delete();
+        t.delete();
+      }
+      trsf.delete();
     }
     tri.delete();
     face.delete();
     fexp.Next();
   }
-  return { volume, surfaceArea, vertexCount, triangleCount };
+  return {
+    volume,
+    surfaceArea,
+    meshVolume: Math.abs(meshVol6) / 6.0,
+    meshSurfaceArea: meshArea,
+    vertexCount,
+    triangleCount,
+  };
 }
 
 export const opencascadeAdapter = {
@@ -225,6 +260,8 @@ export const opencascadeAdapter = {
         triangleCount: metrics.triangleCount,
         volume: metrics.volume,
         surfaceArea: metrics.surfaceArea,
+        meshVolume: metrics.meshVolume,
+        meshSurfaceArea: metrics.meshSurfaceArea,
       };
     } finally {
       h.cleanup();

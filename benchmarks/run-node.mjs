@@ -94,7 +94,7 @@ async function runSceneBench(adapter, scene, targetRuns, warmup, maxSeconds) {
       if ((i >= 4 || res.elapsedMs >= 5000) && (performance.now() - tStart) / 1000.0 >= maxSeconds) break;
     }
 
-    return {
+    const out = {
       unsupported: false,
       latencyMs: summarize(latencies),
       peakMemoryMB: peakMemMB > 0 ? +peakMemMB.toFixed(2) : null,
@@ -105,6 +105,13 @@ async function runSceneBench(adapter, scene, targetRuns, warmup, maxSeconds) {
       volumeErrorPct: relativeErrorPct(lastMetric.volume, scene.analytical.volume_mm3),
       areaErrorPct: relativeErrorPct(lastMetric.surfaceArea, scene.analytical.surface_area_mm2),
     };
+    if (typeof lastMetric.meshVolume === 'number' && lastMetric.meshVolume > 0) {
+      out.meshVolumeMm3 = +lastMetric.meshVolume.toFixed(4);
+      out.meshAreaMm2 = +lastMetric.meshSurfaceArea.toFixed(4);
+      out.meshVolumeErrorPct = relativeErrorPct(lastMetric.meshVolume, scene.analytical.volume_mm3);
+      out.meshAreaErrorPct = relativeErrorPct(lastMetric.meshSurfaceArea, scene.analytical.surface_area_mm2);
+    }
+    return out;
   } finally {
     adapter.disposeInstance(ctx);
   }

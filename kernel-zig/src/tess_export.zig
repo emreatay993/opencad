@@ -289,14 +289,14 @@ pub fn cleanMeshSlivers(solid: *BRepSolid) void {
 /// Adaptively subdivides curved triangles of `solid` in-place with conformal edge-matched splitting
 /// (zero T-junctions, preserves 2-manifold edge incidence and Euler-Poincaré invariant) when both
 /// chord sagitta `L^2 * k_max / 8 > chord_tol` and vertex normal angle `acos(n0 . n1) > angle_tol`.
-fn refineCurvedMeshToTolerance(solid: *BRepSolid, chord_tol: f32, angle_tol: f32) void {
+fn refineCurvedMeshToTolerance(solid: *BRepSolid, chord_tol: f32, angle_tol: f32) bool {
     const c_tol: f64 = if (chord_tol > 1e-5) @floatCast(chord_tol) else 0.05;
     const a_tol: f64 = if (angle_tol > 1e-5) @floatCast(angle_tol) else 0.1;
 
     // Only subdivide when caller requests strict refinement and mesh fits comfortably in buffer
-    if (c_tol >= 0.0199 and a_tol >= 0.0299) return;
+    if (c_tol >= 0.0199 and a_tol >= 0.0299) return false;
     const orig_tri_count = solid.indices.items.len / 3;
-    if (orig_tri_count == 0 or orig_tri_count > 2048) return;
+    if (orig_tri_count == 0 or orig_tri_count > 2048) return false;
 
     const alloc = solid.allocator;
 
@@ -340,14 +340,14 @@ fn refineCurvedMeshToTolerance(solid: *BRepSolid, chord_tol: f32, angle_tol: f32
                 const sag = 0.125 * edge_len * edge_len * curv.k_max;
                 const p_mid = pa.add(pb).scale(0.5).add(n_mid.scale(sag));
                 const vm: u32 = @intCast(solid.vertices.items.len);
-                solid.vertices.append(alloc, p_mid) catch return;
-                solid.normals.append(alloc, n_mid) catch return;
-                split_edges.put(ekey, vm) catch return;
+                solid.vertices.append(alloc, p_mid) catch return false;
+                solid.normals.append(alloc, n_mid) catch return false;
+                split_edges.put(ekey, vm) catch return false;
             }
         }
     }
 
-    if (split_edges.count() == 0) return;
+    if (split_edges.count() == 0) return false;
 
     // Pass 2: conformally retriangulate every triangle using shared edge midpoints (1, 2, or 3 split edges)
     var new_indices: std.ArrayList(u32) = .empty;
@@ -396,39 +396,39 @@ fn refineCurvedMeshToTolerance(solid: *BRepSolid, chord_tol: f32, angle_tol: f32
             (@as(u3, if (m20 != null) 4 else 0));
 
         switch (mask) {
-            0b000 => emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, idx1, idx2, tid, curv) catch return,
+            0b000 => emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, idx1, idx2, tid, curv) catch return false,
             0b001 => {
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, m01.?, idx2, tid, curv) catch return;
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m01.?, idx1, idx2, tid, curv) catch return;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, m01.?, idx2, tid, curv) catch return false;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m01.?, idx1, idx2, tid, curv) catch return false;
             },
             0b010 => {
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, idx1, m12.?, tid, curv) catch return;
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, m12.?, idx2, tid, curv) catch return;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, idx1, m12.?, tid, curv) catch return false;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, m12.?, idx2, tid, curv) catch return false;
             },
             0b100 => {
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, idx1, m20.?, tid, curv) catch return;
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m20.?, idx1, idx2, tid, curv) catch return;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, idx1, m20.?, tid, curv) catch return false;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m20.?, idx1, idx2, tid, curv) catch return false;
             },
             0b011 => {
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m01.?, idx1, m12.?, tid, curv) catch return;
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, m01.?, m12.?, tid, curv) catch return;
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, m12.?, idx2, tid, curv) catch return;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m01.?, idx1, m12.?, tid, curv) catch return false;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, m01.?, m12.?, tid, curv) catch return false;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, m12.?, idx2, tid, curv) catch return false;
             },
             0b110 => {
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m12.?, idx2, m20.?, tid, curv) catch return;
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx1, m12.?, m20.?, tid, curv) catch return;
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, idx1, m20.?, tid, curv) catch return;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m12.?, idx2, m20.?, tid, curv) catch return false;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx1, m12.?, m20.?, tid, curv) catch return false;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, idx1, m20.?, tid, curv) catch return false;
             },
             0b101 => {
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, m01.?, m20.?, tid, curv) catch return;
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m01.?, idx1, idx2, tid, curv) catch return;
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m01.?, idx2, m20.?, tid, curv) catch return;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, m01.?, m20.?, tid, curv) catch return false;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m01.?, idx1, idx2, tid, curv) catch return false;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m01.?, idx2, m20.?, tid, curv) catch return false;
             },
             0b111 => {
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, m01.?, m20.?, tid, curv) catch return;
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m01.?, idx1, m12.?, tid, curv) catch return;
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m20.?, m12.?, idx2, tid, curv) catch return;
-                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m01.?, m12.?, m20.?, tid, curv) catch return;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, idx0, m01.?, m20.?, tid, curv) catch return false;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m01.?, idx1, m12.?, tid, curv) catch return false;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m20.?, m12.?, idx2, tid, curv) catch return false;
+                emitTri(alloc, &new_indices, &new_tids, &new_curvs, m01.?, m12.?, m20.?, tid, curv) catch return false;
             },
         }
     }
@@ -440,6 +440,7 @@ fn refineCurvedMeshToTolerance(solid: *BRepSolid, chord_tol: f32, angle_tol: f32
     solid.triangle_to_topo_id = new_tids;
     solid.triangle_curvatures = new_curvs;
     solid.invalidateBvh();
+    return true;
 }
 
 pub fn getTessSlice(offset: u32, len: usize, is_spillover: bool) []const u8 {
@@ -497,9 +498,13 @@ pub fn solid_tessellate(
 
     if (surface_brep.solid_brep_store.getPtr(solid_h)) |mut_mesh| {
         if (!mut_mesh.is_exact_medial_shell) {
-            cleanMeshSlivers(mut_mesh);
-            refineCurvedMeshToTolerance(mut_mesh, last_chord_tol, last_angle_tol);
-            cleanMeshSlivers(mut_mesh);
+            if (!mut_mesh.sliver_clean_done) {
+                cleanMeshSlivers(mut_mesh);
+                mut_mesh.sliver_clean_done = true;
+            }
+            if (refineCurvedMeshToTolerance(mut_mesh, last_chord_tol, last_angle_tol)) {
+                cleanMeshSlivers(mut_mesh);
+            }
         }
     }
 

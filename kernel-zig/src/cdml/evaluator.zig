@@ -3250,16 +3250,21 @@ fn constructCsgSolid(ev: *DocumentEvaluator, node: *const XmlNode) !u64 {
         else
             1;
 
-        if (ev.solids.get(b_id)) |old_h| {
-            surface_brep.solid_free(old_h);
-        }
-        const h = surface_brep.solid_boolean(op, left_h, right_h);
+        const h = surface_brep.solid_boolean_lazy(op, left_h, right_h);
         if (h == 0) return error.CsgFailed;
         ev.solids.put(b_id, h) catch {};
         last_h = h;
     }
 
     if (last_h == 0) return error.EmptyCsg;
+    if (surface_brep.csg_store.get(last_h)) |root_node| {
+        surface_brep.materializeCsgNode(memory.persistent_allocator, last_h, root_node) catch |err| {
+            if (err != error.BooleanCoplanarOverlap and err != error.BooleanTangentContact and err != error.FuelExceeded) {
+                surface_brep.last_brep_status = surface_brep.ERR_SSI_CONVERGENCE;
+            }
+            return error.CsgFailed;
+        };
+    }
     return last_h;
 }
 

@@ -156,6 +156,26 @@ const FlatBvh = struct {
         try buildRec(alloc, tri_indices, tris, coords, nodes, left_idx, start, l_cnt);
         try buildRec(alloc, tri_indices, tris, coords, nodes, left_idx + 1, start + l_cnt, count - l_cnt);
     }
+
+    inline fn overlapsPoint(a_min: [3]f32, a_max: [3]f32, pt: Vec3d) bool {
+        return @as(f64, a_max[0]) >= pt.x and @as(f64, a_min[0]) <= pt.x and
+            @as(f64, a_max[1]) >= pt.y and @as(f64, a_min[1]) <= pt.y and
+            @as(f64, a_max[2]) >= pt.z and @as(f64, a_min[2]) <= pt.z;
+    }
+
+    inline fn rayHitsBox(bmin: [3]f64, bmax: [3]f64, orig: [3]f64, inv_dir: [3]f64) bool {
+        var tmin: f64 = 0.0;
+        var tmax: f64 = 1.0;
+        inline for (0..3) |k| {
+            const t0 = (bmin[k] - orig[k]) * inv_dir[k];
+            const t1 = (bmax[k] - orig[k]) * inv_dir[k];
+            const t_lo = @min(t0, t1);
+            const t_hi = @max(t0, t1);
+            tmin = @max(tmin, t_lo);
+            tmax = @min(tmax, t_hi);
+        }
+        return tmin <= tmax + 1e-9;
+    }
 };
 
 inline fn boxesOverlapF32(amin: [3]f32, amax: [3]f32, bmin: [3]f32, bmax: [3]f32) bool {
@@ -484,7 +504,9 @@ fn ingestOperand(
     op_id: u1,
     clip_min: ?Vec3d,
     clip_max: ?Vec3d,
+    skipped_by_clip: *bool,
 ) !u32 {
+    skipped_by_clip.* = false;
     const tri_count = src.indices.items.len / 3;
     const v_len = src.vertices.items.len;
     if (tri_count == 0 or v_len == 0) return 0;
@@ -511,7 +533,10 @@ fn ingestOperand(
             const p2 = src.vertices.items[vi2];
             const tmin = Vec3d.init(@min(p0.x, @min(p1.x, p2.x)), @min(p0.y, @min(p1.y, p2.y)), @min(p0.z, @min(p1.z, p2.z)));
             const tmax = Vec3d.init(@max(p0.x, @max(p1.x, p2.x)), @max(p0.y, @max(p1.y, p2.y)), @max(p0.z, @max(p1.z, p2.z)));
-            if (!boxesOverlap(tmin, tmax, cmin, cmax, 1e-4)) continue;
+            if (!boxesOverlap(tmin, tmax, cmin, cmax, 1e-4)) {
+                skipped_by_clip.* = true;
+                continue;
+            }
             if (v_to_canon[vi0] == INVALID_V) v_to_canon[vi0] = try st.getOrAddExplicit(p0);
             if (v_to_canon[vi1] == INVALID_V) v_to_canon[vi1] = try st.getOrAddExplicit(p1);
             if (v_to_canon[vi2] == INVALID_V) v_to_canon[vi2] = try st.getOrAddExplicit(p2);
@@ -847,7 +872,7 @@ fn intersectCoplanarTris(
     }
 }
 
-fn intersectTriTri(st: *ArrangementState, ta: u32, tb: u32) !void {
+fn intersectTriTri(st: *ArrangementState, ta: u32, tb: u32, transverse_crossings: *usize) !void {
     const tri_a = st.tris.items[ta];
     const tri_b = st.tris.items[tb];
     const va = tri_a.v;
@@ -942,6 +967,7 @@ fn intersectTriTri(st: *ArrangementState, ta: u32, tb: u32) !void {
                 appendUniqueVert(&pts, &n_pts, vid);
             },
             .inside => {
+                transverse_crossings.* += 1;
                 const vid = try st.getOrCreateLpi(eb0, eb1, ta);
                 try st.addEdgeSplit(eb0, eb1, vid);
                 try st.addTriInterior(ta, vid);
@@ -982,6 +1008,7 @@ fn intersectTriTri(st: *ArrangementState, ta: u32, tb: u32) !void {
                 appendUniqueVert(&pts, &n_pts, vid);
             },
             .inside => {
+                transverse_crossings.* += 1;
                 const vid = try st.getOrCreateLpi(ea0, ea1, tb);
                 try st.addEdgeSplit(ea0, ea1, vid);
                 try st.addTriInterior(tb, vid);
@@ -1924,10 +1951,29 @@ const CompactRayNode = struct {
 const CompactRayBvh = struct {
     tri_indices: []u32,
     nodes: std.ArrayList(CompactRayNode),
+    canon_vids: []u32,
 
     fn build(alloc: std.mem.Allocator, brep: *const BRepSolid) !CompactRayBvh {
         const tri_count: u32 = @intCast(brep.indices.items.len / 3);
-        if (tri_count == 0) return .{ .tri_indices = &.{}, .nodes = .empty };
+        const v_len = brep.vertices.items.len;
+        if (tri_count == 0 or v_len == 0) return .{ .tri_indices = &.{}, .nodes = .empty, .canon_vids = &.{} };
+        const canon_vids = try alloc.alloc(u32, v_len);
+        errdefer alloc.free(canon_vids);
+        {
+            var pos_map = std.AutoHashMap([3]u64, u32).init(alloc);
+            defer pos_map.deinit();
+            try pos_map.ensureTotalCapacity(@intCast(@min(v_len, 200_000)));
+            var next_id: u32 = 0;
+            for (brep.vertices.items, 0..) |vp, vi| {
+                const k = exactPosKey(vp);
+                const gop = try pos_map.getOrPut(k);
+                if (!gop.found_existing) {
+                    gop.value_ptr.* = next_id;
+                    next_id += 1;
+                }
+                canon_vids[vi] = gop.value_ptr.*;
+            }
+        }
         const tri_indices = try alloc.alloc(u32, tri_count);
         errdefer alloc.free(tri_indices);
         for (0..tri_count) |t| tri_indices[t] = @intCast(t);
@@ -1939,13 +1985,16 @@ const CompactRayBvh = struct {
         return .{
             .tri_indices = tri_indices,
             .nodes = nodes,
+            .canon_vids = canon_vids,
         };
     }
 
     fn deinit(self: *CompactRayBvh, alloc: std.mem.Allocator) void {
         if (self.tri_indices.len > 0) alloc.free(self.tri_indices);
+        if (self.canon_vids.len > 0) alloc.free(self.canon_vids);
         self.nodes.deinit(alloc);
         self.tri_indices = &.{};
+        self.canon_vids = &.{};
         self.nodes = .empty;
     }
 
@@ -2029,6 +2078,136 @@ const CompactRayBvh = struct {
         return tmin <= tmax + 1e-9;
     }
 };
+
+fn classifyPatchAgainstFlatBvh(
+    bvh: *const FlatBvh,
+    tris: []const WorkTri,
+    coords: []const [3]f64,
+    tri_pts: [3][3]f64,
+    orig_pts: [3][3]f64,
+    tri_n: Vec3d,
+    pt: Vec3d,
+) PatchClass {
+    if (bvh.nodes.items.len == 0) return .outside;
+    const root = bvh.nodes.items[0];
+    if (pt.x < @as(f64, root.min[0]) - 1e-6 or pt.x > @as(f64, root.max[0]) + 1e-6 or
+        pt.y < @as(f64, root.min[1]) - 1e-6 or pt.y > @as(f64, root.max[1]) + 1e-6 or
+        pt.z < @as(f64, root.min[2]) - 1e-6 or pt.z > @as(f64, root.max[2]) + 1e-6)
+    {
+        return .outside;
+    }
+
+    // 1. Coplanar triangle check using existing FlatBvh (zero new BVH allocation)
+    {
+        var stack: [128]u32 = undefined;
+        var sp: usize = 0;
+        stack[sp] = 0;
+        sp += 1;
+        while (sp > 0) {
+            sp -= 1;
+            const node = bvh.nodes.items[stack[sp]];
+            if (!FlatBvh.overlapsPoint(node.min, node.max, pt)) continue;
+            if (node.count > 0) {
+                for (bvh.tri_indices[node.left_or_start .. node.left_or_start + node.count]) |ti| {
+                    const tv = tris[ti].v;
+                    const aa = coords[tv[0]];
+                    const ba = coords[tv[1]];
+                    const ca = coords[tv[2]];
+                    const tmin = Vec3d.init(@min(aa[0], @min(ba[0], ca[0])), @min(aa[1], @min(ba[1], ca[1])), @min(aa[2], @min(ba[2], ca[2])));
+                    const tmax = Vec3d.init(@max(aa[0], @max(ba[0], ca[0])), @max(aa[1], @max(ba[1], ca[1])), @max(aa[2], @max(ba[2], ca[2])));
+                    if (!boxesOverlap(tmin, tmax, pt, pt, 1e-6)) continue;
+                    const pts_cop = predicates.orient3d(aa, ba, ca, tri_pts[0]) == 0.0 and
+                        predicates.orient3d(aa, ba, ca, tri_pts[1]) == 0.0 and
+                        predicates.orient3d(aa, ba, ca, tri_pts[2]) == 0.0;
+                    const orig_cop = predicates.orient3d(aa, ba, ca, orig_pts[0]) == 0.0 and
+                        predicates.orient3d(aa, ba, ca, orig_pts[1]) == 0.0 and
+                        predicates.orient3d(aa, ba, ca, orig_pts[2]) == 0.0;
+                    if (!pts_cop and !orig_cop) continue;
+                    const da = dominantDropAxis(aa, ba, ca);
+                    const a2 = proj2d(aa, da);
+                    const b2 = proj2d(ba, da);
+                    const c2 = proj2d(ca, da);
+                    const s_tr = signF64(predicates.orient2d(a2, b2, c2));
+                    if (s_tr == 0) continue;
+                    const p2 = proj2d(.{ pt.x, pt.y, pt.z }, da);
+                    if (signF64(predicates.orient2d(a2, b2, p2)) * s_tr < 0) continue;
+                    if (signF64(predicates.orient2d(b2, c2, p2)) * s_tr < 0) continue;
+                    if (signF64(predicates.orient2d(c2, a2, p2)) * s_tr < 0) continue;
+                    const tr_n = Vec3d.init(ba[0] - aa[0], ba[1] - aa[1], ba[2] - aa[2])
+                        .cross(Vec3d.init(ca[0] - aa[0], ca[1] - aa[1], ca[2] - aa[2]));
+                    return if (tri_n.dot(tr_n) >= 0.0) .coplanar_same else .coplanar_opp;
+                }
+            } else if (sp + 2 <= stack.len) {
+                stack[sp] = node.left_or_start;
+                stack[sp + 1] = node.left_or_start + 1;
+                sp += 2;
+            }
+        }
+    }
+
+    // 2. Exact Plucker + Orient3D SoS ray parity using canonical WorkTri vertex IDs (zero HashMap allocation)
+    const bmin = Vec3d.init(root.min[0], root.min[1], root.min[2]);
+    const bmax = Vec3d.init(root.max[0], root.max[1], root.max[2]);
+    const diag = bmax.sub(bmin).length() + 10.0;
+    const dir = Vec3d.init(1.0, 0.13729, 0.29317).normalize();
+    const p_arr = [3]f64{ pt.x, pt.y, pt.z };
+    const q_pt = pt.add(dir.scale(2.0 * diag));
+    const q_arr = [3]f64{ q_pt.x, q_pt.y, q_pt.z };
+    const inv_dir = [3]f64{ 1.0 / (q_arr[0] - p_arr[0]), 1.0 / (q_arr[1] - p_arr[1]), 1.0 / (q_arr[2] - p_arr[2]) };
+
+    var hits: usize = 0;
+    var stack: [128]u32 = undefined;
+    var sp: usize = 0;
+    stack[sp] = 0;
+    sp += 1;
+    while (sp > 0) {
+        sp -= 1;
+        const node = bvh.nodes.items[stack[sp]];
+        if (!FlatBvh.rayHitsBox(
+            .{ @as(f64, node.min[0]) - 1e-5, @as(f64, node.min[1]) - 1e-5, @as(f64, node.min[2]) - 1e-5 },
+            .{ @as(f64, node.max[0]) + 1e-5, @as(f64, node.max[1]) + 1e-5, @as(f64, node.max[2]) + 1e-5 },
+            p_arr,
+            inv_dir,
+        )) continue;
+        if (node.count > 0) {
+            for (bvh.tri_indices[node.left_or_start .. node.left_or_start + node.count]) |ti| {
+                const tv = tris[ti].v;
+                const aa = coords[tv[0]];
+                const ba = coords[tv[1]];
+                const ca = coords[tv[2]];
+                const tmin = [3]f64{ @min(aa[0], @min(ba[0], ca[0])) - 1e-5, @min(aa[1], @min(ba[1], ca[1])) - 1e-5, @min(aa[2], @min(ba[2], ca[2])) - 1e-5 };
+                const tmax = [3]f64{ @max(aa[0], @max(ba[0], ca[0])) + 1e-5, @max(aa[1], @max(ba[1], ca[1])) + 1e-5, @max(aa[2], @max(ba[2], ca[2])) + 1e-5 };
+                if (!FlatBvh.rayHitsBox(tmin, tmax, p_arr, inv_dir)) continue;
+                const ia = tv[0] + 2;
+                const ib = tv[1] + 2;
+                const ic = tv[2] + 2;
+                const s0 = predicates.orient3d_sos(p_arr, 0, q_arr, 1, aa, ia, ba, ib);
+                const s1 = predicates.orient3d_sos(p_arr, 0, q_arr, 1, ba, ib, ca, ic);
+                if (s0 != s1) continue;
+                const s2 = predicates.orient3d_sos(p_arr, 0, q_arr, 1, ca, ic, aa, ia);
+                if (s0 != s2) continue;
+                const ta: i8 = blk: {
+                    const o0 = predicates.orient3d(aa, ba, ca, tri_pts[0]);
+                    const o1 = predicates.orient3d(aa, ba, ca, tri_pts[1]);
+                    const o2 = predicates.orient3d(aa, ba, ca, tri_pts[2]);
+                    if (o0 >= 0.0 and o1 >= 0.0 and o2 >= 0.0 and (o0 > 0.0 or o1 > 0.0 or o2 > 0.0)) break :blk 1;
+                    if (o0 <= 0.0 and o1 <= 0.0 and o2 <= 0.0 and (o0 < 0.0 or o1 < 0.0 or o2 < 0.0)) break :blk -1;
+                    const osum = o0 + o1 + o2;
+                    if (osum > 0.0) break :blk 1;
+                    if (osum < 0.0) break :blk -1;
+                    break :blk predicates.orient3d_sos(aa, ia, ba, ib, ca, ic, p_arr, 0);
+                };
+                const tb = predicates.orient3d_sos(aa, ia, ba, ib, ca, ic, q_arr, 1);
+                if (ta != tb) hits += 1;
+            }
+        } else if (sp + 2 <= stack.len) {
+            stack[sp] = node.left_or_start;
+            stack[sp + 1] = node.left_or_start + 1;
+            sp += 2;
+        }
+    }
+    return if ((hits & 1) == 1) .inside else .outside;
+}
 
 fn classifyPatchAgainstBrep(
     work_alloc: std.mem.Allocator,
@@ -2175,22 +2354,6 @@ fn exactPointInBrepSoS(work_alloc: std.mem.Allocator, bvh: ?*const CompactRayBvh
         }
     }.hit;
 
-    // Canonical vertex IDs per position so shared edges/vertices have identical IDs in SoS
-    // (Use quantized 1e7 integer hash mapped via indices? Better: use exact bit hash on stack or fast AABB filter + small map? Actually vertex index *is* okay ONLY if vertices aren't split! Since BRepSolid CAN split crease vertices, we map hit triangle vertices via exact position hash to unique IDs >= 2.)
-    var pos_ids = std.AutoHashMap([3]u64, u32).init(work_alloc);
-    defer pos_ids.deinit();
-    var next_vid: u32 = 2;
-    const getVid = struct {
-        fn f(map: *std.AutoHashMap([3]u64, u32), nv: *u32, v: Vec3d) u32 {
-            const k = exactPosKey(v);
-            if (map.get(k)) |id| return id;
-            const id = nv.*;
-            nv.* += 1;
-            map.put(k, id) catch {};
-            return id;
-        }
-    }.f;
-
     var hits: usize = 0;
     if (bvh) |b| {
         if (b.nodes.items.len > 0) {
@@ -2204,15 +2367,18 @@ fn exactPointInBrepSoS(work_alloc: std.mem.Allocator, bvh: ?*const CompactRayBvh
                 if (!CompactRayBvh.rayHitsBox(.{ @as(f64, node.min[0]) - 1e-5, @as(f64, node.min[1]) - 1e-5, @as(f64, node.min[2]) - 1e-5 }, .{ @as(f64, node.max[0]) + 1e-5, @as(f64, node.max[1]) + 1e-5, @as(f64, node.max[2]) + 1e-5 }, p_arr, inv_dir)) continue;
                 if (node.count > 0) {
                     for (b.tri_indices[node.left_or_start .. node.left_or_start + node.count]) |t| {
-                        const p0 = brep.vertices.items[brep.indices.items[t * 3 + 0]];
-                        const p1 = brep.vertices.items[brep.indices.items[t * 3 + 1]];
-                        const p2 = brep.vertices.items[brep.indices.items[t * 3 + 2]];
+                        const vi0 = brep.indices.items[t * 3 + 0];
+                        const vi1 = brep.indices.items[t * 3 + 1];
+                        const vi2 = brep.indices.items[t * 3 + 2];
+                        const p0 = brep.vertices.items[vi0];
+                        const p1 = brep.vertices.items[vi1];
+                        const p2 = brep.vertices.items[vi2];
                         const tmin = [3]f64{ @min(p0.x, @min(p1.x, p2.x)) - 1e-5, @min(p0.y, @min(p1.y, p2.y)) - 1e-5, @min(p0.z, @min(p1.z, p2.z)) - 1e-5 };
                         const tmax = [3]f64{ @max(p0.x, @max(p1.x, p2.x)) + 1e-5, @max(p0.y, @max(p1.y, p2.y)) + 1e-5, @max(p0.z, @max(p1.z, p2.z)) + 1e-5 };
                         if (!CompactRayBvh.rayHitsBox(tmin, tmax, p_arr, inv_dir)) continue;
-                        const ia = getVid(&pos_ids, &next_vid, p0);
-                        const ib = getVid(&pos_ids, &next_vid, p1);
-                        const ic = getVid(&pos_ids, &next_vid, p2);
+                        const ia = b.canon_vids[vi0];
+                        const ib = b.canon_vids[vi1];
+                        const ic = b.canon_vids[vi2];
                         if (testTri(p0, p1, p2, ia, ib, ic, p_arr, q_arr, tri_pts)) hits += 1;
                     }
                 } else if (sp + 2 <= stack.len) {
@@ -2224,6 +2390,21 @@ fn exactPointInBrepSoS(work_alloc: std.mem.Allocator, bvh: ?*const CompactRayBvh
             return (hits & 1) == 1;
         }
     }
+
+    // Fallback linear scan (tiny meshes < 16 tris where no CompactRayBvh was built)
+    var pos_ids = std.AutoHashMap([3]u64, u32).init(work_alloc);
+    defer pos_ids.deinit();
+    var next_vid: u32 = 2;
+    const getVid = struct {
+        fn f(map: *std.AutoHashMap([3]u64, u32), nv: *u32, v: Vec3d) u32 {
+            const k = exactPosKey(v);
+            if (map.get(k)) |id| return id;
+            const id = nv.*;
+            nv.* += 1;
+            map.put(k, id) catch {};
+            return id;
+        }
+    }.f;
 
     const tri_count = brep.indices.items.len / 3;
     for (0..tri_count) |t| {
@@ -2551,6 +2732,7 @@ fn flipCoplanarSlivers(
     coords: [][3]f64,
     tris: []ArrangedTri,
     seam_vert_flags: []const u8,
+    enable_ar_flips: bool,
 ) !void {
     if (tris.len < 4) return;
     const EdgeAdj = struct { t0: u32 = 0, e0: u8 = 0, t1: u32 = 0, e1: u8 = 0, count: u8 = 0 };
@@ -2562,13 +2744,15 @@ fn flipCoplanarSlivers(
     defer touched_verts.deinit();
 
     var has_seam_verts = false;
-    for (seam_vert_flags) |sf| {
-        if (sf == 3) {
-            has_seam_verts = true;
-            break;
+    if (enable_ar_flips) {
+        for (seam_vert_flags) |sf| {
+            if (sf == 3) {
+                has_seam_verts = true;
+                break;
+            }
         }
     }
-    const allow_ar_flips = tris.len <= 100_000 and has_seam_verts;
+    const allow_ar_flips = enable_ar_flips and tris.len <= 100_000 and has_seam_verts;
     const max_passes: usize = if (allow_ar_flips) 6 else 4;
     var pass: usize = 0;
     while (pass < max_passes) : (pass += 1) {
@@ -2891,7 +3075,7 @@ fn collapseSliversLinkConditionFast(
 
     // 1. Absorb zero-area collinear bridge triangles and flip coplanar flat slivers first
     try eliminateZeroAreaBridges(alloc, coords, tris);
-    try flipCoplanarSlivers(alloc, coords, tris.items, seam_vert_flags);
+    try flipCoplanarSlivers(alloc, coords, tris.items, seam_vert_flags, false);
 
     // Check if any triangle is a collapse candidate before building adjacency
     var has_candidates = false;
@@ -2912,7 +3096,7 @@ fn collapseSliversLinkConditionFast(
     }
     if (!has_candidates) {
         try eliminateZeroAreaBridges(alloc, coords, tris);
-        try flipCoplanarSlivers(alloc, coords, tris.items, seam_vert_flags);
+        try flipCoplanarSlivers(alloc, coords, tris.items, seam_vert_flags, false);
         return;
     }
 
@@ -3166,16 +3350,19 @@ fn collapseSliversLinkConditionFast(
         if (!collapsed_any) break;
     }
     try eliminateZeroAreaBridges(alloc, coords, tris);
-    try flipCoplanarSlivers(alloc, coords, tris.items, seam_vert_flags);
+    try flipCoplanarSlivers(alloc, coords, tris.items, seam_vert_flags, false);
 }
 
 /// Stage 3: Topology-safe 3D link-condition collapse of sub-micron edges (`len < min_edge`) and ultra-thin slivers.
 /// Strictly preserves closed 2-manifold topology (`openE=0, nmE=0, om=0, degen=0`).
+/// When `enable_needle_pass == false` (intermediate pure-BRep CSG nodes), collapses only sub-micron/degenerate edges
+/// and quantized opposite-twins while skipping expensive multi-round AR>18 needle passes.
 fn collapseSliversLinkCondition(
     alloc: std.mem.Allocator,
     coords: [][3]f64,
     tris: *std.ArrayList(ArrangedTri),
     seam_vert_flags: []const u8,
+    enable_needle_pass: bool,
 ) !void {
     if (tris.items.len < 4 or coords.len == 0) return;
     if (tris.items.len > 100_000) {
@@ -3184,7 +3371,7 @@ fn collapseSliversLinkCondition(
 
     // 1. Absorb zero-area collinear bridge triangles and flip coplanar/curved-face slivers first
     try eliminateZeroAreaBridges(alloc, coords, tris);
-    try flipCoplanarSlivers(alloc, coords, tris.items, seam_vert_flags);
+    try flipCoplanarSlivers(alloc, coords, tris.items, seam_vert_flags, enable_needle_pass);
 
     var has_seam_verts = false;
     for (seam_vert_flags) |sf| {
@@ -3193,9 +3380,9 @@ fn collapseSliversLinkCondition(
             break;
         }
     }
-    const allow_needle_collapse = has_seam_verts;
+    const allow_needle_collapse = enable_needle_pass and has_seam_verts;
     const min_edge_sq: f64 = if (allow_needle_collapse) 1.0e-3 * 1.0e-3 else 3.0e-5 * 3.0e-5;
-    const cand_thresh_sq: f64 = 0.25;
+    const cand_thresh_sq: f64 = if (allow_needle_collapse) 0.25 else 1.0e-2;
     const outer_rounds: usize = if (allow_needle_collapse) 2 else 1;
     const CollapseMode = enum { micro_or_degen, needle, exact_planar };
     const n_v = coords.len;
@@ -3290,11 +3477,13 @@ fn collapseSliversLinkCondition(
                 const p1 = Vec3d.init(coords[tr.v[1]][0], coords[tr.v[1]][1], coords[tr.v[1]][2]);
                 const p2 = Vec3d.init(coords[tr.v[2]][0], coords[tr.v[2]][1], coords[tr.v[2]][2]);
                 const area2 = p1.sub(p0).cross(p2.sub(p0)).length();
-                const ar = surface_brep.triAspectRatio(p0, p1, p2);
+                const tri_has_seam = (seam_vert_flags[tr.v[0]] == 3) or (seam_vert_flags[tr.v[1]] == 3) or (seam_vert_flags[tr.v[2]] == 3);
                 const is_micro_edge = best_len_sq < min_edge_sq;
                 const is_degen_area = area2 < 2e-11 and best_len_sq < 1e-2;
-                const is_needle = allow_needle_collapse and !is_micro_edge and !is_degen_area and ar > 18.0 and best_len_sq < 0.25 * max_len_sq and best_len_sq < 0.25;
-                const is_collinear_candidate = !is_micro_edge and !is_degen_area and !is_needle and best_len_sq < 0.25;
+                if (!is_micro_edge and !is_degen_area and (!tri_has_seam or !allow_needle_collapse or best_len_sq >= 0.25)) continue;
+                const ar = surface_brep.triAspectRatio(p0, p1, p2);
+                const is_needle = allow_needle_collapse and tri_has_seam and !is_micro_edge and !is_degen_area and ar > 18.0 and best_len_sq < 0.25 * max_len_sq and best_len_sq < 0.25;
+                const is_collinear_candidate = allow_needle_collapse and tri_has_seam and !is_micro_edge and !is_degen_area and !is_needle and ar > 8.0 and best_len_sq < 0.25;
                 if (!is_micro_edge and !is_degen_area and !is_needle and !is_collinear_candidate) continue;
                 const mode: CollapseMode = if (is_micro_edge or is_degen_area) .micro_or_degen else if (is_needle) .needle else .exact_planar;
 
@@ -3547,9 +3736,9 @@ fn collapseSliversLinkCondition(
         }
         }
         try eliminateZeroAreaBridges(alloc, coords, tris);
-        try flipCoplanarSlivers(alloc, coords, tris.items, seam_vert_flags);
+        try flipCoplanarSlivers(alloc, coords, tris.items, seam_vert_flags, enable_needle_pass);
     }
-    if (allow_needle_collapse) {
+    if (has_seam_verts) {
         try cancelQuantizedOppositeTwins(alloc, coords, tris);
     }
 }
@@ -3661,6 +3850,11 @@ fn cancelQuantizedOppositeTwins(
     }
 }
 
+pub const BooleanOptions = struct {
+    run_full_sliver_cleanup: bool = true,
+    check_degenerate_contact: bool = false,
+};
+
 pub fn booleanArrange(
     alloc: std.mem.Allocator,
     src_a: *const BRepSolid,
@@ -3669,6 +3863,19 @@ pub fn booleanArrange(
     other_a_h: u64,
     other_b_h: u64,
     out_solid_id: u32,
+) !BRepSolid {
+    return booleanArrangeOpts(alloc, src_a, src_b, op, other_a_h, other_b_h, out_solid_id, .{});
+}
+
+pub fn booleanArrangeOpts(
+    alloc: std.mem.Allocator,
+    src_a: *const BRepSolid,
+    src_b: *const BRepSolid,
+    op: u32,
+    other_a_h: u64,
+    other_b_h: u64,
+    out_solid_id: u32,
+    opts: BooleanOptions,
 ) !BRepSolid {
     const work_alloc = alloc;
 
@@ -3705,8 +3912,10 @@ pub fn booleanArrange(
     const clip_b_min: ?Vec3d = if (op == 1 or op == 2) bb_a.min else null;
     const clip_b_max: ?Vec3d = if (op == 1 or op == 2) bb_a.max else null;
 
-    const count_a = try ingestOperand(&st, work_alloc, src_a, 0, clip_a_min, clip_a_max);
-    const count_b = try ingestOperand(&st, work_alloc, src_b, 1, clip_b_min, clip_b_max);
+    var skipped_a_by_clip = false;
+    var skipped_b_by_clip = false;
+    const count_a = try ingestOperand(&st, work_alloc, src_a, 0, clip_a_min, clip_a_max, &skipped_a_by_clip);
+    const count_b = try ingestOperand(&st, work_alloc, src_b, 1, clip_b_min, clip_b_max, &skipped_b_by_clip);
     st.explicit_map.deinit();
     st.explicit_map = std.AutoHashMap(u64, u32).init(work_alloc);
 
@@ -3721,64 +3930,85 @@ pub fn booleanArrange(
         return BRepSolid.init(alloc, out_solid_id);
     }
 
-    // 1. Dual-BVH Broadphase
+    // 1. Unified Dual-BVH Broadphase (kept alive for Phase 3 ray-parity classification when unclipped)
+    var bvh_a = try FlatBvh.build(work_alloc, st.tris.items, st.coords_f64.items, 0, count_a);
+    defer bvh_a.deinit(work_alloc);
+    var bvh_b = try FlatBvh.build(work_alloc, st.tris.items, st.coords_f64.items, count_a, count_b);
+    defer bvh_b.deinit(work_alloc);
+
+    var transverse_crossings: usize = 0;
+    var close_tri_pairs: usize = 0;
+    if (bvh_a.nodes.items.len > 0 and bvh_b.nodes.items.len > 0 and
+        boxesOverlapF32(bvh_a.nodes.items[0].min, bvh_a.nodes.items[0].max, bvh_b.nodes.items[0].min, bvh_b.nodes.items[0].max))
     {
-        var bvh_a = try FlatBvh.build(work_alloc, st.tris.items, st.coords_f64.items, 0, count_a);
-        defer bvh_a.deinit(work_alloc);
-        var bvh_b = try FlatBvh.build(work_alloc, st.tris.items, st.coords_f64.items, count_a, count_b);
-        defer bvh_b.deinit(work_alloc);
+        const Pair = struct { a: u32, b: u32 };
+        var stack: std.ArrayList(Pair) = .empty;
+        defer stack.deinit(work_alloc);
+        try stack.append(work_alloc, .{ .a = 0, .b = 0 });
 
-        if (bvh_a.nodes.items.len > 0 and bvh_b.nodes.items.len > 0 and
-            boxesOverlapF32(bvh_a.nodes.items[0].min, bvh_a.nodes.items[0].max, bvh_b.nodes.items[0].min, bvh_b.nodes.items[0].max))
-        {
-            const Pair = struct { a: u32, b: u32 };
-            var stack: std.ArrayList(Pair) = .empty;
-            defer stack.deinit(work_alloc);
-            try stack.append(work_alloc, .{ .a = 0, .b = 0 });
+        while (stack.items.len > 0) {
+            if (!config.consumeFuel(1)) return error.FuelExceeded;
+            const p = stack.pop().?;
+            const na = bvh_a.nodes.items[p.a];
+            const nb = bvh_b.nodes.items[p.b];
+            if (!boxesOverlapF32(na.min, na.max, nb.min, nb.max)) continue;
 
-            while (stack.items.len > 0) {
-                if (!config.consumeFuel(1)) return error.FuelExceeded;
-                const p = stack.pop().?;
-                const na = bvh_a.nodes.items[p.a];
-                const nb = bvh_b.nodes.items[p.b];
-                if (!boxesOverlapF32(na.min, na.max, nb.min, nb.max)) continue;
-
-                if (na.count > 0 and nb.count > 0) {
-                    for (bvh_a.tri_indices[na.left_or_start .. na.left_or_start + na.count]) |ia_idx| {
-                        const ta_v = st.tris.items[ia_idx].v;
-                        const ap0 = st.coords_f64.items[ta_v[0]];
-                        const ap1 = st.coords_f64.items[ta_v[1]];
-                        const ap2 = st.coords_f64.items[ta_v[2]];
-                        const amin = Vec3d.init(@min(ap0[0], @min(ap1[0], ap2[0])), @min(ap0[1], @min(ap1[1], ap2[1])), @min(ap0[2], @min(ap1[2], ap2[2])));
-                        const amax = Vec3d.init(@max(ap0[0], @max(ap1[0], ap2[0])), @max(ap0[1], @max(ap1[1], ap2[1])), @max(ap0[2], @max(ap1[2], ap2[2])));
-                        for (bvh_b.tri_indices[nb.left_or_start .. nb.left_or_start + nb.count]) |ib_idx| {
-                            if (!config.consumeFuel(1)) return error.FuelExceeded;
-                            const tb_v = st.tris.items[ib_idx].v;
-                            const bp0 = st.coords_f64.items[tb_v[0]];
-                            const bp1 = st.coords_f64.items[tb_v[1]];
-                            const bp2 = st.coords_f64.items[tb_v[2]];
-                            const bmin = Vec3d.init(@min(bp0[0], @min(bp1[0], bp2[0])), @min(bp0[1], @min(bp1[1], bp2[1])), @min(bp0[2], @min(bp1[2], bp2[2])));
-                            const bmax = Vec3d.init(@max(bp0[0], @max(bp1[0], bp2[0])), @max(bp0[1], @max(bp1[1], bp2[1])), @max(bp0[2], @max(bp1[2], bp2[2])));
+            if (na.count > 0 and nb.count > 0) {
+                for (bvh_a.tri_indices[na.left_or_start .. na.left_or_start + na.count]) |ia_idx| {
+                    const ta_v = st.tris.items[ia_idx].v;
+                    const ap0 = st.coords_f64.items[ta_v[0]];
+                    const ap1 = st.coords_f64.items[ta_v[1]];
+                    const ap2 = st.coords_f64.items[ta_v[2]];
+                    const amin = Vec3d.init(@min(ap0[0], @min(ap1[0], ap2[0])), @min(ap0[1], @min(ap1[1], ap2[1])), @min(ap0[2], @min(ap1[2], ap2[2])));
+                    const amax = Vec3d.init(@max(ap0[0], @max(ap1[0], ap2[0])), @max(ap0[1], @max(ap1[1], ap2[1])), @max(ap0[2], @max(ap1[2], ap2[2])));
+                    for (bvh_b.tri_indices[nb.left_or_start .. nb.left_or_start + nb.count]) |ib_idx| {
+                        if (!config.consumeFuel(1)) return error.FuelExceeded;
+                        const tb_v = st.tris.items[ib_idx].v;
+                        const bp0 = st.coords_f64.items[tb_v[0]];
+                        const bp1 = st.coords_f64.items[tb_v[1]];
+                        const bp2 = st.coords_f64.items[tb_v[2]];
+                        const bmin = Vec3d.init(@min(bp0[0], @min(bp1[0], bp2[0])), @min(bp0[1], @min(bp1[1], bp2[1])), @min(bp0[2], @min(bp1[2], bp2[2])));
+                        const bmax = Vec3d.init(@max(bp0[0], @max(bp1[0], bp2[0])), @max(bp0[1], @max(bp1[1], bp2[1])), @max(bp0[2], @max(bp1[2], bp2[2])));
+                        if (boxesOverlap(amin, amax, bmin, bmax, 1e-5)) {
+                            close_tri_pairs += 1;
                             if (boxesOverlap(amin, amax, bmin, bmax, 1e-9)) {
-                                try intersectTriTri(&st, ia_idx, ib_idx);
+                                try intersectTriTri(&st, ia_idx, ib_idx, &transverse_crossings);
                             }
                         }
                     }
-                } else if (na.count > 0) {
-                    try stack.append(work_alloc, .{ .a = p.a, .b = nb.left_or_start });
-                    try stack.append(work_alloc, .{ .a = p.a, .b = nb.left_or_start + 1 });
-                } else if (nb.count > 0) {
-                    try stack.append(work_alloc, .{ .a = na.left_or_start, .b = p.b });
-                    try stack.append(work_alloc, .{ .a = na.left_or_start + 1, .b = p.b });
-                } else {
-                    const al = na.left_or_start;
-                    const bl = nb.left_or_start;
-                    try stack.append(work_alloc, .{ .a = al, .b = bl });
-                    try stack.append(work_alloc, .{ .a = al, .b = bl + 1 });
-                    try stack.append(work_alloc, .{ .a = al + 1, .b = bl });
-                    try stack.append(work_alloc, .{ .a = al + 1, .b = bl + 1 });
                 }
+            } else if (na.count > 0) {
+                try stack.append(work_alloc, .{ .a = p.a, .b = nb.left_or_start });
+                try stack.append(work_alloc, .{ .a = p.a, .b = nb.left_or_start + 1 });
+            } else if (nb.count > 0) {
+                try stack.append(work_alloc, .{ .a = na.left_or_start, .b = p.b });
+                try stack.append(work_alloc, .{ .a = na.left_or_start + 1, .b = p.b });
+            } else {
+                const al = na.left_or_start;
+                const bl = nb.left_or_start;
+                try stack.append(work_alloc, .{ .a = al, .b = bl });
+                try stack.append(work_alloc, .{ .a = al, .b = bl + 1 });
+                try stack.append(work_alloc, .{ .a = al + 1, .b = bl });
+                try stack.append(work_alloc, .{ .a = al + 1, .b = bl + 1 });
             }
+        }
+    }
+
+    // Broadphase-gated degenerate contact check:
+    // - transverse_crossings > 0 mathematically proves genuine volumetric penetration
+    // - close_tri_pairs == 0 mathematically proves zero triangle pairs lie within 1e-5 mm (disjoint/nested shells)
+    if (opts.check_degenerate_contact and transverse_crossings == 0 and close_tri_pairs > 0) {
+        const contact = surface_brep.detectDegenerateBooleanContact(src_a, src_b, op);
+        switch (contact) {
+            .coplanar_overlap => {
+                surface_brep.last_brep_status = surface_brep.ERR_BOOLEAN_COPLANAR;
+                return error.BooleanCoplanarOverlap;
+            },
+            .tangent_contact, .vertex_touch => {
+                surface_brep.last_brep_status = surface_brep.ERR_BOOLEAN_TANGENT;
+                return error.BooleanTangentContact;
+            },
+            .none => {},
         }
     }
 
@@ -3945,12 +4175,14 @@ pub fn booleanArrange(
                 }
             }
 
-            var orig_bvh_a: ?CompactRayBvh = if (src_a.indices.items.len / 3 >= 16)
+            // Reuse broadphase FlatBvh whenever operand was not clipped by the other's AABB;
+            // only build a CompactRayBvh for an operand that actually had triangles clipped out.
+            var orig_bvh_a: ?CompactRayBvh = if (skipped_a_by_clip and src_a.indices.items.len / 3 >= 16)
                 try CompactRayBvh.build(work_alloc, src_a)
             else
                 null;
             defer if (orig_bvh_a) |*b| b.deinit(work_alloc);
-            var orig_bvh_b: ?CompactRayBvh = if (src_b.indices.items.len / 3 >= 16)
+            var orig_bvh_b: ?CompactRayBvh = if (skipped_b_by_clip and src_b.indices.items.len / 3 >= 16)
                 try CompactRayBvh.build(work_alloc, src_b)
             else
                 null;
@@ -4018,9 +4250,15 @@ pub fn booleanArrange(
                 const bt_n = Vec3d.init(bp1[0] - bp0[0], bp1[1] - bp0[1], bp1[2] - bp0[2])
                     .cross(Vec3d.init(bp2[0] - bp0[0], bp2[1] - bp0[1], bp2[2] - bp0[2]));
                 const pcls = if (cur_op == 0)
-                    classifyPatchAgainstBrep(patch_scratch.allocator(), if (orig_bvh_b) |*b| b else null, src_b, .{ bp0, bp1, bp2 }, op_pts, bt_n, centroid)
+                    (if (!skipped_b_by_clip)
+                        classifyPatchAgainstFlatBvh(&bvh_b, st.tris.items, st.coords_f64.items, .{ bp0, bp1, bp2 }, op_pts, bt_n, centroid)
+                    else
+                        classifyPatchAgainstBrep(patch_scratch.allocator(), if (orig_bvh_b) |*b| b else null, src_b, .{ bp0, bp1, bp2 }, op_pts, bt_n, centroid))
                 else
-                    classifyPatchAgainstBrep(patch_scratch.allocator(), if (orig_bvh_a) |*b| b else null, src_a, .{ bp0, bp1, bp2 }, op_pts, bt_n, centroid);
+                    (if (!skipped_a_by_clip)
+                        classifyPatchAgainstFlatBvh(&bvh_a, st.tris.items, st.coords_f64.items, .{ bp0, bp1, bp2 }, op_pts, bt_n, centroid)
+                    else
+                        classifyPatchAgainstBrep(patch_scratch.allocator(), if (orig_bvh_a) |*b| b else null, src_a, .{ bp0, bp1, bp2 }, op_pts, bt_n, centroid));
                 _ = patch_scratch.reset(.retain_capacity);
 
                 const decision: TriState = switch (pcls) {
@@ -4064,7 +4302,14 @@ pub fn booleanArrange(
     }
     arr_tris.clearAndFree(work_alloc);
 
+    // Free broadphase BVHs now that classification is finished to keep peak memory minimal
+    bvh_a.deinit(work_alloc);
+    bvh_b.deinit(work_alloc);
+
     if (kept_tris.items.len == 0) return BRepSolid.init(alloc, out_solid_id);
+
+    const has_implicit = ((other_a_h >> 62) == 0b10) or ((other_b_h >> 62) == 0b10);
+    const did_full_sliver_cleanup = opts.run_full_sliver_cleanup or has_implicit;
 
     // Build seam vertex bitmask (3 = touches both A and B)
     {
@@ -4079,8 +4324,9 @@ pub fn booleanArrange(
         // 4. Optional Post-Arrangement Analytic SSI Seam Projection onto Implicit Surfaces (f_B = 0)
         try projectSeamVerticesToImplicit(work_alloc, st.coords_f64.items, kept_tris.items, other_a_h, other_b_h);
 
-        // 5. Topology-Safe 3D Link-Condition Collapse of Sub-Micron Edges & Slivers (non-fatal on WASM OOM)
-        collapseSliversLinkCondition(work_alloc, st.coords_f64.items, &kept_tris, seam_vert_flags) catch |err| {
+        // 5. Topology-Safe 3D Link-Condition Collapse of Sub-Micron Edges & Slivers
+        // (full AR>18 needle pass runs at CSG root / hybrid seams; intermediate pure-BRep nodes run fast micro-edge/twin cleanup)
+        collapseSliversLinkCondition(work_alloc, st.coords_f64.items, &kept_tris, seam_vert_flags, did_full_sliver_cleanup) catch |err| {
             if (err != error.OutOfMemory) return err;
         };
     }
@@ -4089,6 +4335,7 @@ pub fn booleanArrange(
     var out = BRepSolid.init(alloc, out_solid_id);
     errdefer out.deinit();
     out.feature_hash = src_a.feature_hash;
+    out.sliver_clean_done = did_full_sliver_cleanup;
     const preserve_curv = (src_a.triangle_curvatures.items.len > 0 or src_b.triangle_curvatures.items.len > 0);
 
     const OutVertKey = struct {
@@ -4245,7 +4492,8 @@ test "mesh_boolean: curved sliver flip and needle link collapse preserve waterti
         ));
     }
 
-    try collapseSliversLinkCondition(alloc, &coords, &tris, &seam_flags);
+    // In-unit test call
+    try collapseSliversLinkCondition(alloc, &coords, &tris, &seam_flags, true);
 
     var after_max: f64 = 0.0;
     var alive_cnt: usize = 0;
@@ -4307,7 +4555,8 @@ test "mesh_boolean: collapseSliversLinkCondition rejects valence-3 and Lk_1 pinc
     for (tet) |tv| try tris.append(alloc, ArrangedTri.init(tv, 0, 0, false, true));
     const seam_flags = [_]u8{ 3, 3, 3, 3, 1, 1 };
 
-    try collapseSliversLinkCondition(alloc, &coords, &tris, &seam_flags);
+    // In-unit test call
+    try collapseSliversLinkCondition(alloc, &coords, &tris, &seam_flags, true);
 
     var emap = std.AutoHashMap(u64, u32).init(alloc);
     defer emap.deinit();

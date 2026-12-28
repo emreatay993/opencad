@@ -121,6 +121,8 @@ function buildMarkdown(nodeData, browserData) {
     `\`S1 = ${nodeData.scenes[0]?.analytical?.volume_mm3} mm³\`, ` +
     `\`S2 = ${nodeData.scenes[1]?.analytical?.volume_mm3} mm³\`, ` +
     `\`S3 = ${nodeData.scenes[2]?.analytical?.volume_mm3} mm³\`).`);
+  lines.push(`- **S3 Sweep Frame Note:** OpenCAD's \`S3_HelicalCoil.cdml\` sweeps a vertical meridian-plane cross-section ($V = 2\\pi^2 N R r^2 = 2046.561\\text{ mm}^3$), whereas OpenCASCADE \`BRepOffsetAPI_MakePipe\` and the Manifold JS helper build Frenet-Serret normal pipes ($V = \\pi r^2 N \\sqrt{(2\\pi R)^2 + p^2} = 2058.049\\text{ mm}^3$, \`+0.561%\`).`);
+  lines.push(`- **Analytic vs. Mesh Metrics:** OpenCASCADE.js reports exact \`BRepGProp\` analytical surface integrals (alongside \`meshVolumeErrorPct\` on \`BRepMesh\` triangles when recorded), whereas OpenCAD and Manifold measure exported watertight triangle buffers directly.`);
   lines.push(`- **S4_ImplicitTPMS & S5_FieldCoupled:** \`S4 = ${nodeData.scenes[3]?.analytical?.volume_mm3} mm³\` ($160^3$ coarea quadrature); \`S5 = ${nodeData.scenes[4]?.analytical?.volume_mm3} mm³\` piecewise integral over \`0x1F0000\` \`Float64Array\` \`OCFD\` field.`);
   lines.push(`- **Unsupported Peer Cells:** \`OpenCASCADE.js\` and \`OpenSCAD WASM\` mark \`S4_ImplicitTPMS\` and \`S5_FieldCoupled\` as \`N/A\` because neither provides native implicit SDF Dual Contouring or a zero-copy shared-memory scalar field ABI; \`Manifold\` marks \`S5_FieldCoupled\` as \`N/A\` for lack of a shared-memory scalar field ABI.`);
   lines.push(`- **Footprint Note:** \`openscad-wasm-prebuilt\` embeds its compiled WASM binary inside \`dist/openscad.js\`.`);
