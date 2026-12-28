@@ -12,7 +12,7 @@ Verified facts:
 
 ## About the Author
 
-OpenCAD is built and maintained by Hassaan Maqsood, a mechanical and systems engineer working on computational geometry, compliant mechanisms, and embedded automation tools (OpenCAD/CDML, FlexGraph, and the Zenodo [FEM Engineering Workbook](https://doi.org/10.5281/zenodo.23498517)).
+OpenCAD is built and maintained by Hassaan Maqsood, a mechanical and systems engineer working on computational geometry, compliant mechanisms, and embedded automation tools.
 
 - GitHub: [github.com/hassaanmaqsood](https://github.com/hassaanmaqsood)
 - LinkedIn: [linkedin.com/in/hassaanmaqsood](https://linkedin.com/in/hassaanmaqsood/)

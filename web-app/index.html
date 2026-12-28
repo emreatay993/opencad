@@ -193,35 +193,33 @@
           </svg>
         </button>
 
-        <!-- Minimalist Zero-Box Passive Telemetry + Hyperlink Back (2 compact lines) -->
+        <!-- Minimalist Zero-Box Stacked Passive Telemetry + Hyperlink Back -->
         <div class="viewport-telemetry" id="viewport-telemetry" data-testid="viewport-telemetry">
-          <div class="telemetry-line">
-            <a class="telemetry-brand" id="telemetry-brand" href="https://hassaanmaqsood.github.io/opencad" title="OpenCAD Homepage">OpenCAD</a>
-            <span class="telemetry-sep">·</span>
-            <span class="telemetry-item" id="telemetry-dims">0 × 0 × 0 mm</span>
-            <span class="telemetry-sep">·</span>
-            <span class="telemetry-item" id="telemetry-vol">0 mm³</span>
-          </div>
-          <div class="telemetry-line telemetry-sub" id="telemetry-build" data-testid="telemetry-build">
+          <a class="telemetry-brand" id="telemetry-brand" href="https://hassaanmaqsood.github.io/opencad" title="OpenCAD Homepage">OpenCAD</a>
+          <div class="telemetry-item" id="telemetry-dims">0 × 0 × 0 mm</div>
+          <div class="telemetry-item" id="telemetry-vol">0 mm³</div>
+          <div class="telemetry-item telemetry-build" id="telemetry-build" data-testid="telemetry-build">
             <span class="build-heartbeat-dot" id="telemetry-build-dot"></span>
             <span id="telemetry-build-label">Ready</span>
             <span class="telemetry-sep">·</span>
             <span id="telemetry-build-time" data-testid="telemetry-build-time">0 ms</span>
-            <span class="telemetry-sep telemetry-stats-inline">·</span>
-            <span class="telemetry-stats-inline" id="viewport-stats" data-testid="viewport-stats">
-              <span id="stat-triangles" data-testid="stat-triangles">0</span> Tri
-              <span id="fps-counter" data-testid="fps-counter" style="display: none;"><span id="fps-val">60.0</span> FPS</span>
-              <span id="stat-vertices" data-testid="stat-vertices" style="display: none;">0</span>
-              <span id="stat-faces" style="display: none;">0</span>
-              <span id="stat-edges" style="display: none;">0</span>
-            </span>
-            <span class="telemetry-sep telemetry-runtime-inline">·</span>
-            <span class="telemetry-runtime-inline" id="telemetry-runtime" data-testid="telemetry-runtime">
-              <span class="pipe-mem" id="pipe-mem-mode" data-testid="pipeline-mem-mode">Single</span>
-              <span id="pipe-eval-count" data-testid="pipeline-eval-count" style="display: none;">evals: 0</span>
-              <span id="pipe-budget" data-testid="pipeline-budget" style="display: none;">Fuel 0%</span>
-              <span id="telemetry-mass" style="display: none;"></span>
-            </span>
+          </div>
+          <div class="telemetry-item telemetry-stats" id="viewport-stats" data-testid="viewport-stats">
+            <span id="fps-counter" data-testid="fps-counter"><span id="fps-val">60.0</span> FPS</span>
+            <span class="telemetry-sep">·</span>
+            <span id="stat-triangles" data-testid="stat-triangles">0</span> Tri
+            <span class="telemetry-sep">·</span>
+            <span id="stat-vertices" data-testid="stat-vertices">0</span> Vert
+            <span id="stat-faces" style="display: none;">0</span>
+            <span id="stat-edges" style="display: none;">0</span>
+          </div>
+          <div class="telemetry-item telemetry-runtime" id="telemetry-runtime" data-testid="telemetry-runtime">
+            <span class="pipe-mem" id="pipe-mem-mode" data-testid="pipeline-mem-mode">Single</span>
+            <span class="telemetry-sep">·</span>
+            <span id="pipe-eval-count" data-testid="pipeline-eval-count">evals: 0</span>
+            <span class="telemetry-sep pipe-hide-sm">·</span>
+            <span class="pipe-hide-sm" id="pipe-budget" data-testid="pipeline-budget">Fuel 0%</span>
+            <span id="telemetry-mass" style="display: none;"></span>
           </div>
         </div>
       </main>

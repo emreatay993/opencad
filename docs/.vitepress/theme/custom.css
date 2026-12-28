@@ -192,7 +192,7 @@
   padding: 10px;
 }
 
-/* Zone 4: Unified Support & Author Featured Card */
+/* Zone 4: Unified Support & Author Featured Card (Vertical Stack) */
 .support-feature-card {
   margin-top: 20px;
   margin-bottom: 24px;
@@ -200,10 +200,14 @@
   background-color: var(--vp-c-bg-soft);
   border: none;
   border-radius: 12px;
-  display: grid;
-  grid-template-columns: 1.2fr 0.8fr;
-  gap: 28px;
-  align-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 18px;
+}
+
+.support-copy {
+  max-width: 68ch;
 }
 
 .support-copy .collab-desc {
@@ -212,9 +216,9 @@
 
 .support-actions {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
 }
 
 .support-text-link {
@@ -233,9 +237,8 @@
 
 @media (max-width: 959px) {
   .support-feature-card {
-    grid-template-columns: 1fr;
     padding: 22px 20px;
-    gap: 18px;
+    gap: 16px;
   }
 }
 
