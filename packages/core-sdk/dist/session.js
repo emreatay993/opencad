@@ -555,6 +555,7 @@ export class OpenCadModel {
             toThreeData: () => self.toThreeData(),
             toTessellation: () => self.toTessellation(),
             toStl: (opts) => self.toStl(opts),
+            toPartStl: (instanceIndex, opts) => self.toPartStl(instanceIndex, opts),
             toStep: () => self.toStep(),
             toImage: (opts) => self.toImage(opts),
             toVector: (opts) => self.toVector(opts),
@@ -563,6 +564,9 @@ export class OpenCadModel {
             sectionViews: () => self.sectionViews(),
             check: () => self.check(),
             materials: () => self.materials(),
+            bom: () => self.bom(),
+            assembly: () => self.assembly(),
+            setExplode: (factor) => self.setExplode(factor),
             probe: (probeId) => self.probe(probeId),
             probeTriangle: (triIndex) => self.probeTriangle(triIndex),
             evalTelemetry: () => self.evalTelemetry(),
@@ -697,6 +701,67 @@ export class OpenCadModel {
         const jsonStr = this.dec.decode(new Uint8Array(this.session.memory.buffer, ptr, len).slice());
         return JSON.parse(jsonStr);
     }
+    /** Read structured Bill of Materials (BOM) for multi-part assemblies (null for single-part models). */
+    bom() {
+        this.assertOk('bom');
+        const api = this.session.wasmExports;
+        if (typeof api.cdml_get_bom_json_ptr !== 'function')
+            return null;
+        const ptr = Number(api.cdml_get_bom_json_ptr());
+        const len = Number(api.cdml_get_bom_json_len());
+        if (!ptr || len === 0)
+            return null;
+        try {
+            const jsonStr = this.dec.decode(new Uint8Array(this.session.memory.buffer, ptr, len).slice());
+            return JSON.parse(jsonStr);
+        }
+        catch {
+            return null;
+        }
+    }
+    /** Read solved multi-part assembly instances, 4x4 transforms, mates, and explode trails (null for single-part models). */
+    assembly() {
+        this.assertOk('assembly');
+        const api = this.session.wasmExports;
+        if (typeof api.cdml_get_assembly_json_ptr !== 'function')
+            return null;
+        const ptr = Number(api.cdml_get_assembly_json_ptr());
+        const len = Number(api.cdml_get_assembly_json_len());
+        if (!ptr || len === 0)
+            return null;
+        try {
+            const jsonStr = this.dec.decode(new Uint8Array(this.session.memory.buffer, ptr, len).slice());
+            return JSON.parse(jsonStr);
+        }
+        catch {
+            return null;
+        }
+    }
+    /** Apply an assembly explode factor (`0.0..4.0`) in-place without re-evaluating CDML. */
+    setExplode(factor) {
+        this.assertOk('setExplode');
+        const api = this.session.wasmExports;
+        if (typeof api.cdml_assembly_set_explode !== 'function')
+            return null;
+        const rc = Number(api.cdml_assembly_set_explode(factor));
+        if (rc !== 0)
+            throw new Error(`OpenCadModel.setExplode failed (code=0x${rc.toString(16)})`);
+        return this.assembly();
+    }
+    /** Export a single world-transformed assembly part instance to binary or ASCII STL (zero re-eval). */
+    toPartStl(instanceIndex, opts = {}) {
+        this.assertOk('toPartStl');
+        const api = this.session.wasmExports;
+        const binary = opts.binary !== false;
+        if (typeof api.cdml_export_part_stl !== 'function')
+            return binary ? new Uint8Array(0) : '';
+        const len = Number(api.cdml_export_part_stl(instanceIndex >>> 0, binary ? 1 : 0));
+        const ptr = Number(api.get_stl_ptr());
+        if (!ptr || len === 0)
+            return binary ? new Uint8Array(0) : '';
+        const bytes = new Uint8Array(this.session.memory.buffer, ptr, len).slice();
+        return binary ? bytes : this.dec.decode(bytes);
+    }
     /** Extract 3D HLR part edge polylines for a given edgeMask & viewDir without re-eval. */
     extractPartEdges(edgeMask = 0x0F, viewDir = [1, -1, 0.8]) {
         this.assertOk('extractPartEdges');
@@ -815,18 +880,29 @@ export class OpenCadModel {
                 maxZ = z;
         }
         const bbox = packBbox ?? (positions.length > 0 ? [minX, minY, minZ, maxX, maxY, maxZ] : [0, 0, 0, 0, 0, 0]);
+        let partIds;
+        if (typeof api.get_triangle_part_ids_ptr === 'function' && typeof api.get_triangle_part_ids_len === 'function') {
+            const pPtr = Number(api.get_triangle_part_ids_ptr());
+            const pLen = Number(api.get_triangle_part_ids_len());
+            if (pPtr && pLen > 0) {
+                partIds = new Uint16Array(this.session.memory.buffer, pPtr, pLen).slice();
+            }
+        }
+        const assembly = this.assembly();
         const solidId = Number(this.activeSolid & 0xffffffffn);
         return {
             positions,
             normals,
             indices,
             faceIds,
+            partIds,
             edgeVertices,
             bbox,
             vertexCount: Math.floor(positions.length / 3) + packTotalVerts,
             triangleCount: Math.floor(indices.length / 3) + packTotalTris,
             solidId,
             instanceTemplates,
+            assembly,
         };
     }
     /** Return Three.js-ready TypedArrays + Transferables list for Worker postMessage. */
@@ -839,6 +915,9 @@ export class OpenCadModel {
             tess.faceIds.buffer,
             tess.edgeVertices.buffer,
         ];
+        if (tess.partIds) {
+            transferables.push(tess.partIds.buffer);
+        }
         if (tess.instanceTemplates) {
             for (const tpl of tess.instanceTemplates) {
                 transferables.push(tpl.positions.buffer, tpl.normals.buffer, tpl.indices.buffer, tpl.instances.buffer);

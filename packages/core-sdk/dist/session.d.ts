@@ -89,17 +89,85 @@ export interface InstanceTemplateData {
     indices: Uint32Array;
     instances: Float32Array;
 }
+export interface BomPartReport {
+    id: string;
+    ref: string;
+    material: string | null;
+    color: string | null;
+    qty: number;
+    grounded: boolean;
+    unit_volume_mm3: number;
+    volume_mm3: number;
+    mass_g: number | null;
+    bbox_min: [number, number, number];
+    bbox_max: [number, number, number];
+}
+export interface BomReport {
+    assembly_id: string;
+    solve_state: string;
+    total_dof: number;
+    iterations: number;
+    max_residual: number;
+    total_parts: number;
+    total_instances: number;
+    total_volume_mm3: number;
+    total_mass_g: number | null;
+    parts: BomPartReport[];
+}
+export interface AssemblyInstanceInfo {
+    index: number;
+    instance_id: number;
+    part_index: number;
+    proto_index: number;
+    id: string;
+    group_id: string;
+    ref: string;
+    material: string | null;
+    color: string | null;
+    grounded: boolean;
+    volume_mm3: number;
+    mass_g: number | null;
+    transform: number[];
+    bbox_min: [number, number, number];
+    bbox_max: [number, number, number];
+}
+export interface AssemblyMateInfo {
+    id: string;
+    type: string;
+    a: string;
+    b: string;
+    value: number;
+    anti_aligned: boolean;
+}
+export interface ExplodeTrailInfo {
+    instance_id: number;
+    start: [number, number, number];
+    end: [number, number, number];
+}
+export interface AssemblyReport {
+    assembly_id: string;
+    solve_state: string;
+    total_dof: number;
+    iterations: number;
+    max_residual: number;
+    explode_factor: number;
+    instances: AssemblyInstanceInfo[];
+    mates: AssemblyMateInfo[];
+    trails: ExplodeTrailInfo[];
+}
 export interface TessellationData {
     positions: Float32Array;
     normals: Float32Array;
     indices: Uint32Array;
     faceIds: BigUint64Array;
+    partIds?: Uint16Array;
     edgeVertices: Float32Array;
     bbox: [number, number, number, number, number, number];
     vertexCount: number;
     triangleCount: number;
     solidId?: number;
     instanceTemplates?: InstanceTemplateData[];
+    assembly?: AssemblyReport | null;
 }
 export interface ThreeMeshData extends TessellationData {
     transferables: ArrayBuffer[];
@@ -111,6 +179,9 @@ export interface OpenCadModelExports {
     toStl(opts?: {
         binary?: boolean;
     }): Uint8Array | string;
+    toPartStl(instanceIndex: number, opts?: {
+        binary?: boolean;
+    }): Uint8Array | string;
     toStep(): string;
     toImage(opts?: ImageExportOptions): Uint8Array;
     toVector(opts?: VectorExportOptions): Promise<string | Uint8Array>;
@@ -119,6 +190,9 @@ export interface OpenCadModelExports {
     sectionViews(): any[];
     check(): MeshCheckReport;
     materials(): MaterialsReport;
+    bom(): BomReport | null;
+    assembly(): AssemblyReport | null;
+    setExplode(factor: number): AssemblyReport | null;
     probe(probeId: string): number;
     probeTriangle(triIndex: number): TriangleDifferentialProbe | null;
     evalTelemetry(): EvalTelemetryReport;
@@ -305,6 +379,16 @@ export declare class OpenCadModel {
     evalTelemetry(): EvalTelemetryReport;
     /** Read parsed `<material>` property bags and kernel-computed `mass_g`. */
     materials(): MaterialsReport;
+    /** Read structured Bill of Materials (BOM) for multi-part assemblies (null for single-part models). */
+    bom(): BomReport | null;
+    /** Read solved multi-part assembly instances, 4x4 transforms, mates, and explode trails (null for single-part models). */
+    assembly(): AssemblyReport | null;
+    /** Apply an assembly explode factor (`0.0..4.0`) in-place without re-evaluating CDML. */
+    setExplode(factor: number): AssemblyReport | null;
+    /** Export a single world-transformed assembly part instance to binary or ASCII STL (zero re-eval). */
+    toPartStl(instanceIndex: number, opts?: {
+        binary?: boolean;
+    }): Uint8Array | string;
     /** Extract 3D HLR part edge polylines for a given edgeMask & viewDir without re-eval. */
     extractPartEdges(edgeMask?: number, viewDir?: [number, number, number]): Float32Array;
     /** Read declared `<section-view>` presets from the evaluated CDML document. */
