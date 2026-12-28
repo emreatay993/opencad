@@ -3480,7 +3480,12 @@ fn evaluateProbeNode(ev: *DocumentEvaluator, node: *const XmlNode) u32 {
         }
 
         if (std.mem.eql(u8, p_type, "face-mean")) {
-            computed_val = if (total_area > 1e-12) weighted_sum / total_area else raw_sum / @as(f64, @floatFromInt(match_count));
+            // Exact identity for spatially constant fields avoids IEEE 754 weighted_sum / total_area ULP drift.
+            if (min_val == max_val) {
+                computed_val = min_val;
+            } else {
+                computed_val = if (total_area > 1e-12) weighted_sum / total_area else raw_sum / @as(f64, @floatFromInt(match_count));
+            }
         } else if (std.mem.eql(u8, p_type, "face-max")) {
             computed_val = max_val;
         } else if (std.mem.eql(u8, p_type, "face-min")) {
