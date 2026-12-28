@@ -45,17 +45,17 @@ export class CadViewer {
     this.onSelectionChange = options.onSelectionChange;
     this.onFpsUpdate = options.onFpsUpdate;
 
-    // 1. Initialize Renderer
+    // 1. Initialize Renderer (transparent canvas — parent CSS background controls theme!)
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: true,
       powerPreference: 'high-performance',
-      alpha: false,
+      alpha: true,
       preserveDrawingBuffer: true,
     });
     this.renderer.setSize(this.canvas.clientWidth, this.canvas.clientHeight, false);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setClearColor(0xFFFFFF, 1.0); // Monograph paper canvas background
+    this.renderer.setClearColor(0x000000, 0.0);
 
     // 2. Initialize Scene
     this.scene = new THREE.Scene();
@@ -157,9 +157,8 @@ export class CadViewer {
     });
   }
 
-  public setTheme(theme: 'light' | 'dark'): void {
-    const clearHex = theme === 'dark' ? 0x0A0B0D : 0xFFFFFF;
-    this.renderer.setClearColor(clearHex, 1.0);
+  public setTheme(_theme: 'light' | 'dark'): void {
+    // Canvas is transparent (alpha: true); background theme is driven 100% by CSS variables on parent.
   }
 
   public setSelection(selection: SubShapeSelection): void {
@@ -482,10 +481,9 @@ export class CadViewer {
         }
       }
 
+      // Always keep the viewport interactive & rendering smoothly even while the WASM worker rebuilds
       this.controls.update();
-      if (!(window as any).__cadBusy) {
-        this.renderer.render(this.scene, this.camera);
-      }
+      this.renderer.render(this.scene, this.camera);
 
       this.animFrameId = requestAnimationFrame(renderLoop);
     };

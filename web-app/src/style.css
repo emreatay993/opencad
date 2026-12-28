@@ -733,6 +733,7 @@ html, body {
 }
 
 #cad-canvas {
+  background: transparent;
   width: 100%;
   height: 100%;
   display: block;
@@ -918,7 +919,7 @@ html, body {
 
 .lil-controller.root.is-building {
   border-color: var(--accent, #0C71E4) !important;
-  box-shadow: 0 0 0 1px rgba(12, 113, 228, 0.35), var(--shadow-dock) !important;
+  box-shadow: none !important;
 }
 
 @keyframes cad-heartbeat {
@@ -1272,18 +1273,26 @@ body.hide-code-toggle #viewport-container {
   border-color: var(--accent) !important;
 }
 
+/* Bare Vars Mode (Studio Top-Right Card: simple sliders with zero title/group chrome) */
+.lil-bare-vars > .title {
+  display: none !important;
+}
+
+.lil-bare-vars > .children {
+  padding-top: 6px !important;
+  padding-bottom: 6px !important;
+}
+
 /* ========================================================================== */
-/* Section & 2D SDF Contour Inspector (Globally Themed, Docked Next to Rail)  */
+/* Minimal Persistent Section Slice Card (Flat Surface, Zero Shadow/Glow)     */
 /* ========================================================================== */
 .section-inspector-panel {
   display: none;
   position: absolute;
-  left: 80px;
+  left: 72px;
   top: 50%;
   transform: translateY(-50%);
-  width: 268px;
-  max-height: calc(100% - 36px);
-  overflow-y: auto;
+  width: 224px;
   z-index: var(--z-inspector);
   background: var(--surface-overlay);
   backdrop-filter: blur(12px);
@@ -1291,7 +1300,7 @@ body.hide-code-toggle #viewport-container {
   color: var(--ink);
   border: 1px solid var(--line);
   border-radius: 10px;
-  box-shadow: var(--shadow-modal);
+  box-shadow: none;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 11px;
@@ -1303,6 +1312,24 @@ body.hide-code-toggle #viewport-container {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.sec-disable-btn {
+  width: 100%;
+  margin-top: 2px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.sec-disable-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .section-panel-header,
@@ -1858,17 +1885,6 @@ html, body, #app-container, #viewport-container {
   right: 16px;
 }
 
-.vars-toggle-btn.has-vars::after {
-  content: '';
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
 .mobile-tools-btn {
   display: none;
   top: 14px;
@@ -1888,11 +1904,33 @@ html, body, #app-container, #viewport-container {
   background: var(--surface-overlay);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
-  box-shadow: var(--shadow-modal);
+  box-shadow: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
   font-family: var(--font-sans, 'IBM Plex Sans', system-ui, sans-serif);
+}
+
+.view-slice-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.view-adjust-link {
+  align-self: flex-start;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.view-adjust-link:hover {
+  text-decoration: underline;
 }
 
 .view-pop-label {
@@ -2009,7 +2047,7 @@ body.hide-params-toggle .lil-controller.root {
 }
 
 .btn-code-run.is-dirty {
-  box-shadow: 0 0 0 2px rgba(12, 113, 228, 0.25);
+  box-shadow: none;
 }
 
 body.embed-mode .viewport-telemetry,
@@ -2074,7 +2112,7 @@ body.figure-mode .view-popover {
     padding: 6px;
     gap: 2px;
     border: 1px solid var(--line);
-    box-shadow: var(--shadow-modal);
+    box-shadow: none;
   }
 
   .viewport-dock.mobile-open {
@@ -2111,12 +2149,12 @@ body.figure-mode .view-popover {
   }
 
   .viewport-telemetry {
-    left: 50%;
-    right: auto;
-    bottom: 14px;
-    transform: translateX(-50%);
-    align-items: center;
-    text-align: center;
+    left: auto;
+    right: 12px;
+    bottom: 12px;
+    transform: none;
+    align-items: flex-end;
+    text-align: right;
   }
 
   .section-inspector-panel {

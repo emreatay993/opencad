@@ -169,13 +169,16 @@
             <button type="button" class="view-seg-btn" data-shading="wireframe" data-testid="view-mode-wireframe">Wire</button>
           </div>
           <div class="view-pop-divider"></div>
-          <label class="view-toggle-row" for="chk-view-section">
-            <span>Section Slice</span>
-            <span class="mono-switch">
-              <input type="checkbox" id="chk-view-section" data-testid="btn-toggle-section" />
-              <span class="mono-switch-track"></span>
-            </span>
-          </label>
+          <div class="view-slice-row">
+            <label class="view-toggle-row" for="chk-view-section">
+              <span>Section Slice</span>
+              <span class="mono-switch">
+                <input type="checkbox" id="chk-view-section" data-testid="btn-toggle-section" />
+                <span class="mono-switch-track"></span>
+              </span>
+            </label>
+            <button type="button" id="btn-adjust-section" class="view-adjust-link" data-testid="btn-adjust-section" style="display: none;">Adjust plane…</button>
+          </div>
         </div>
 
         <!-- Top-Right Tiny Square Trigger -> On-Click "Only Vars" Floating Card -->

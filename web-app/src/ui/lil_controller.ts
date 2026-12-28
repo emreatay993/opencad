@@ -97,6 +97,9 @@ export class LilController {
     // Ensure DOM test-ids and custom styles match OpenCAD specifications
     this.gui.domElement.setAttribute('data-testid', 'lil-controller');
     this.gui.domElement.classList.add('lil-controller');
+    if (this.config.onlyVars) {
+      this.gui.domElement.classList.add('lil-bare-vars');
+    }
 
     // 1. Parameters Folder (Public variables only!)
     const showSliders = this.config.sliders !== false;

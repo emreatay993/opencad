@@ -61,13 +61,26 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
       return vp && vp.clientWidth >= 1270;
     });
 
-    // 6. Verify WebGL context stability
-    const isContextValid = await page.evaluate(() => {
+    // 6. Verify WebGL context stability, transparent alpha canvas (pure CSS theming), and worker-independent render loop
+    const viewportChecks = await page.evaluate(async () => {
       const viewer = (window as any).__cadViewer;
       const gl = viewer?.renderer?.getContext();
-      return !!gl && !gl.isContextLost();
+      const attrs = gl?.getContextAttributes?.();
+      // Simulate worker busy state and confirm Three.js keeps rendering frames independently
+      (window as any).__cadBusy = true;
+      const before = viewer.totalFrameCount;
+      await new Promise((r) => setTimeout(r, 120));
+      const after = viewer.totalFrameCount;
+      (window as any).__cadBusy = false;
+      return {
+        valid: !!gl && !gl.isContextLost(),
+        alpha: Boolean(attrs?.alpha),
+        renderedWhileBusy: after > before,
+      };
     });
-    expect(isContextValid).toBe(true);
+    expect(viewportChecks.valid).toBe(true);
+    expect(viewportChecks.alpha).toBe(true);
+    expect(viewportChecks.renderedWhileBusy).toBe(true);
   });
 
   test('Mobile Responsive Flex Layout: full-bleed canvas, floating tools list, top-right vars, full-screen code sheet', async ({ page }) => {
@@ -534,7 +547,8 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     await page.locator('#cap-close-btn').click();
     await expect(captureModal).toBeHidden();
 
-    // 3. View Popover switches Normal/Shaded/Wire and opens Section Inspector with click-twice normal flip
+    // 3. View Popover switches Normal/Shaded/Wire and opens minimal persistent Section card;
+    //    closing the card (`✕`) keeps the 3D section cut active until explicitly turned off!
     await page.locator('[data-testid="btn-view-menu"]').click();
     await expect(page.locator('[data-testid="view-popover"]')).toBeVisible();
     await page.locator('[data-testid="view-mode-shaded"]').click();
@@ -550,8 +564,19 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     await page.locator('[data-sec-chip="__XZ"]').click();
     await expect(page.locator('[data-sec-chip="__XZ"]')).toHaveClass(/active/);
     await expect(page.locator('[data-sec-chip="__XZ"]')).toContainText('+Y');
+    // Closing card hides controls while HOLDING ON to active 3D section cut
     await page.locator('#sec-close-btn').click();
     await expect(secPanel).toBeHidden();
+    const stillSliced = await page.evaluate(() => Boolean((window as any).__cadViewer?.isSectionPlaneEnabled));
+    expect(stillSliced).toBe(true);
+    // Re-open via Adjust plane... and turn off slice cleanly
+    await page.locator('[data-testid="btn-view-menu"]').click();
+    await page.locator('[data-testid="btn-adjust-section"]').click();
+    await expect(secPanel).toBeVisible();
+    await page.locator('[data-testid="sec-disable-btn"]').click();
+    await expect(secPanel).toBeHidden();
+    const clearedSlice = await page.evaluate(() => Boolean((window as any).__cadViewer?.isSectionPlaneEnabled));
+    expect(clearedSlice).toBe(false);
   });
 
   test('Hybrid CSG Watertight DOM Rendering: vented_brake_rotor, tpms_metamaterial_core, and corner_clamp_fixture', async ({ page }) => {

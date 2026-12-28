@@ -273,6 +273,7 @@ async function initApp() {
   const btnViewMenu = document.getElementById('btn-view-menu');
   const viewPopover = document.getElementById('view-popover');
   const chkViewSection = document.getElementById('chk-view-section') as HTMLInputElement | null;
+  const btnAdjustSection = document.getElementById('btn-adjust-section');
   const btnScreenshot = document.getElementById('btn-screenshot');
   const btnCameraFit = document.getElementById('btn-camera-fit');
   const btnToggleGui = document.getElementById('btn-toggle-gui');
@@ -329,7 +330,6 @@ async function initApp() {
   let surfaceProbe: SurfaceProbePanel | null = null;
   let captureModal: CaptureModal | null = null;
   let activeCanaryState = runCanary;
-  let activeFieldUploads: Array<{ slot: number; data: Float32Array; grid: [number, number, number]; bbox?: [number, number, number, number, number, number] }> | undefined = undefined;
   let activeMemoryMode: 'SAB' | 'Single' = window.crossOriginIsolated ? 'SAB' : 'Single';
 
   const updateRuntimeTelemetry = (opts: {
@@ -362,17 +362,19 @@ async function initApp() {
 
   updateRuntimeTelemetry({ stage: 'INIT', memoryMode: activeMemoryMode, evalCount: 0 });
 
-  // Boot URL-loaded SDK in Worker (canonical Stage 1: initialize)
-  const initInfo = await bridge.initSdk({
+  // Boot URL-loaded SDK in Worker asynchronously so viewport controls, orbit, pan, zoom, and theme stay 100% live immediately!
+  const sdkInitPromise = bridge.initSdk({
     sdkUrl: resolvedSdk.sdkUrl,
     wasmUrl: resolvedSdk.wasmUrl,
     wasmSingleUrl: resolvedSdk.wasmSingleUrl,
     canaryUrl: getAssetUrl('ext_field_canary.wasm'),
-  });
-  updateRuntimeTelemetry({
-    stage: 'INIT',
-    memoryMode: initInfo.memoryMode,
-    evalCount: initInfo.evalCount,
+  }).then((initInfo) => {
+    updateRuntimeTelemetry({
+      stage: 'INIT',
+      memoryMode: initInfo.memoryMode,
+      evalCount: initInfo.evalCount,
+    });
+    return initInfo;
   });
 
   // Setup ResizeObserver on viewportContainer to keep 60 FPS and 0 aspect distortion
@@ -691,9 +693,6 @@ async function initApp() {
   };
 
   const applyPipelineTelemetry = (res: any, stage: 'CDML' | 'EXPORTS' | 'CLEAR', _elapsedMs?: number) => {
-    if (res?.memoryMode) {
-      sectionInspector?.setMemoryMode(res.memoryMode);
-    }
     const tel = res?.telemetry;
     updateRuntimeTelemetry({
       stage,
@@ -715,9 +714,6 @@ async function initApp() {
         }
       }
     }
-    if (res?.probes) {
-      sectionInspector?.setProbes(res.probes);
-    }
   };
 
   const evaluateCode = async (xml: string) => {
@@ -728,7 +724,7 @@ async function initApp() {
       const imports = await resolveImports(currentDocUrl, xml);
       const volProbeMatch = xml.match(/<probe\s+[^>]*type="volume"[^>]*id="([^"]+)"|<probe\s+[^>]*id="([^"]+)"[^>]*type="volume"/);
       activeVolumeProbeId = volProbeMatch ? (volProbeMatch[1] || volProbeMatch[2] || null) : null;
-      const res = await bridge.evalCDML(xml, imports, activeCanaryState, activeFieldUploads);
+      const res = await bridge.evalCDML(xml, imports, activeCanaryState);
       if (res.probes) {
         activeProbeIds = Object.keys(res.probes);
       }
@@ -754,14 +750,8 @@ async function initApp() {
 
         if (res.mesh) {
           viewer.meshManager.updateFromCdmlMesh(res.mesh);
-          viewer.fitCameraToMesh(true);
-          if (activeFieldUploads && activeFieldUploads.length > 0) {
-            const f0 = activeFieldUploads[0];
-            const bb = res.mesh.bbox && res.mesh.bbox.length >= 6
-              ? [res.mesh.bbox[0], res.mesh.bbox[1], res.mesh.bbox[2], res.mesh.bbox[3], res.mesh.bbox[4], res.mesh.bbox[5]] as [number, number, number, number, number, number]
-              : ([0, 0, 0, 1, 1, 1] as [number, number, number, number, number, number]);
-            viewer.setFieldScalarOverlay(true, { grid: f0.grid, bbox: f0.bbox ?? bb, values: f0.data });
-          } else if (activeCanaryState && activeMemoryMode === 'SAB') {
+          viewer.fitCameraToMesh(false);
+          if (activeCanaryState && activeMemoryMode === 'SAB') {
             viewer.setFieldScalarOverlay(true);
           } else {
             viewer.setFieldScalarOverlay(false);
@@ -806,10 +796,8 @@ async function initApp() {
           if (!isGuiOpen) {
             lilController.hide();
           }
-          // Show subtle dot on top-right vars icon when model exposes public variables
           if (btnToggleGui) {
             const hasVars = Object.keys(paramsMap).length > 0;
-            btnToggleGui.classList.toggle('has-vars', hasVars);
             if (!disableParamsToggle && !isEmbed) {
               btnToggleGui.style.display = hasVars ? '' : 'none';
             }
@@ -924,7 +912,7 @@ async function initApp() {
   // Unified Export Modal (Raster PNG · Vector SVG/DXF · 3D STEP/STL · Sliced)
   if (btnScreenshot) {
     btnScreenshot.addEventListener('click', () => {
-      const sliceActive = Boolean(sectionInspector?.isOpened());
+      const sliceActive = Boolean(sectionInspector?.isSliceEnabled());
       closeFloatingMenus();
       captureModal?.open(sliceActive);
     });
@@ -1008,29 +996,14 @@ async function initApp() {
     sectionInspector = new SectionInspector({
       container: viewportContainer,
       viewer,
-      bridge,
-      onDownload: (filename, content, mime) => downloadFile(content, filename, mime),
-      onToggleStateChange: (open) => {
-        if (chkViewSection) chkViewSection.checked = open;
-        btnViewMenu?.classList.toggle('has-slice', open);
-      },
-      onCanaryToggle: (enabled) => {
-        activeCanaryState = enabled;
-        const src = editorView ? editorView.state.doc.toString() : cdmlEditor?.value ?? initialCode;
-        void evaluateCode(src);
-      },
-      onUploadFieldGrid: (desc) => {
-        activeFieldUploads = [desc];
-        const src = editorView ? editorView.state.doc.toString() : cdmlEditor?.value ?? initialCode;
-        void evaluateCode(src);
-      },
-      onClearField: () => {
-        activeCanaryState = false;
-        activeFieldUploads = undefined;
-        viewer.setFieldScalarOverlay(false);
+      onSliceStateChange: (sliceEnabled, controlsOpen) => {
+        if (chkViewSection) chkViewSection.checked = sliceEnabled;
+        btnViewMenu?.classList.toggle('has-slice', sliceEnabled);
+        if (btnAdjustSection) {
+          btnAdjustSection.style.display = sliceEnabled && !controlsOpen ? 'inline-block' : 'none';
+        }
       },
     });
-    sectionInspector.setMemoryMode(activeMemoryMode);
 
     if (!isEmbed) {
       surfaceProbe = new SurfaceProbePanel(viewportContainer, (snippet) => {
@@ -1090,7 +1063,14 @@ async function initApp() {
   if (chkViewSection) {
     chkViewSection.addEventListener('change', () => {
       if (!sectionInspector) return;
-      sectionInspector.setOpen(chkViewSection.checked);
+      sectionInspector.setSliceEnabled(chkViewSection.checked);
+    });
+  }
+
+  if (btnAdjustSection) {
+    btnAdjustSection.addEventListener('click', () => {
+      sectionInspector?.setControlsOpen(true);
+      closeFloatingMenus();
     });
   }
 
@@ -1131,9 +1111,8 @@ async function initApp() {
 
   const applyTheme = (theme: 'light' | 'dark', persist = false) => {
     currentTheme = theme;
+    // Pure CSS custom property theming — transparent WebGL canvas inherits parent background
     document.documentElement.setAttribute('data-theme', theme);
-    viewer.setTheme(theme);
-    sectionInspector?.refreshTheme();
     if (btnToggleTheme) {
       const isDark = theme === 'dark';
       btnToggleTheme.classList.toggle('active', isDark);
@@ -1469,6 +1448,9 @@ async function initApp() {
       void runCurrentCode(false);
     });
   }
+
+  // Wait for worker SDK initialization only right before first model evaluation
+  await sdkInitPromise;
 
   // Initial Load from URL if provided, otherwise evaluate initialCode
   if (hasExplicitUrl && cdmlParam) {
