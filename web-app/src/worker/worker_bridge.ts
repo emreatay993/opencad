@@ -21,6 +21,7 @@ export interface CdmlEvalResult {
   exports: string[];
   materials?: any;
   telemetry?: any;
+  bom?: any;
   memoryMode?: 'SAB' | 'Single';
   evalCount?: number;
   elapsedMs?: number;
@@ -33,6 +34,7 @@ export interface CdmlVarUpdateResult {
   probes: Record<string, number>;
   materials?: any;
   telemetry?: any;
+  bom?: any;
   memoryMode?: 'SAB' | 'Single';
   evalCount?: number;
   elapsedMs?: number;
@@ -69,6 +71,7 @@ export class CadWorkerBridge {
     mesh.positions = new Float32Array(mesh.positions);
     mesh.normals = new Float32Array(mesh.normals);
     mesh.indices = new Uint32Array(mesh.indices);
+    if (mesh.partIds) mesh.partIds = new Uint16Array(mesh.partIds);
     mesh.edgeVertices = new Float32Array(mesh.edgeVertices);
     if (Array.isArray(mesh.instanceTemplates)) {
       mesh.instanceTemplates = mesh.instanceTemplates.map((t: any) => ({
@@ -108,6 +111,7 @@ export class CadWorkerBridge {
         break;
       case 'CDML_EVALUATED':
       case 'CDML_VAR_UPDATED':
+      case 'CDML_EXPLODE_UPDATED':
         if (data.mesh) data.mesh = this.reviveMesh(data.mesh);
         entry.resolve(data);
         break;
@@ -359,6 +363,10 @@ export class CadWorkerBridge {
       halfV: options.halfV,
       gridRes: options.gridRes ?? 64,
     });
+  }
+
+  public setAssemblyExplode(factor: number): Promise<{ status: number; mesh: any; assembly: any; evalCount?: number }> {
+    return this.request({ type: 'CDML_SET_EXPLODE', factor });
   }
 
   public terminate(): void {

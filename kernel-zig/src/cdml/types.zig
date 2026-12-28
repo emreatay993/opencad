@@ -26,6 +26,7 @@ pub const ERR_SKETCH_CONFLICT: u32 = 0x0301;
 pub const ERR_SKETCH_DIVERGED: u32 = 0x0302;
 pub const ERR_WIRE_OPEN_OR_SELF_INT: u32 = 0x0303;
 pub const ERR_PROFILE_INVALID: u32 = 0x0304;
+pub const WARN_ASSEMBLY_CONFLICT: u32 = 0x0305;
 
 // B-Rep & Topology (0x04xx)
 pub const ERR_SWEEP_SELF_INTERSECT: u32 = 0x0401;
@@ -65,6 +66,7 @@ pub fn getErrorName(code: u32) []const u8 {
         ERR_SKETCH_DIVERGED => "ERR_SKETCH_DIVERGED",
         ERR_WIRE_OPEN_OR_SELF_INT => "ERR_WIRE_OPEN_OR_SELF_INT",
         ERR_PROFILE_INVALID => "ERR_PROFILE_INVALID",
+        WARN_ASSEMBLY_CONFLICT => "WARN_ASSEMBLY_CONFLICT",
         ERR_SWEEP_SELF_INTERSECT => "ERR_SWEEP_SELF_INTERSECT",
         ERR_FILLET_RADIUS_COLLAPSE => "ERR_FILLET_RADIUS_COLLAPSE",
         ERR_SSI_CONVERGENCE => "ERR_SSI_CONVERGENCE",
@@ -103,6 +105,7 @@ pub fn getDefaultFixHint(code: u32) []const u8 {
         ERR_SKETCH_DIVERGED => "Provide closer initial <point2d> coordinates or check constraint feasibility.",
         ERR_WIRE_OPEN_OR_SELF_INT => "Ensure every <wire closed=\"true\"> forms a non-self-intersecting closed loop.",
         ERR_PROFILE_INVALID => "Provide at least one closed outer <wire role=\"outer\"> with positive area.",
+        WARN_ASSEMBLY_CONFLICT => "Remove redundant or contradictory <mate> constraints in <assembly>, or unground one part.",
         ERR_SWEEP_SELF_INTERSECT => "Reduce profile radius or increase helical pitch / sweep radius of curvature.",
         ERR_FILLET_RADIUS_COLLAPSE => "Decrease fillet radius below half the smallest adjacent face width.",
         ERR_SSI_CONVERGENCE => "Verify CSG boolean operands are closed, valid, and overlap cleanly.",

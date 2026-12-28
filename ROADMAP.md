@@ -37,10 +37,11 @@ To ensure untrusted or accidentally over-specified models can never freeze, OOM,
 - **Shipped Core Capabilities:**
   - Conformal Red-Green CSG seam refinement, crease-aligned Dual Contouring, and link-condition needle collapse (`README.md`).
   - Headless pure-Zig `a3drlib` CPU software rasterizer (`PNG`/`PPM`/`BMP`) and 4-layer semantic HLR vector export (`SVG`/`DXF` with centerlines).
-  - Dynamic `<section-view>` slicing, ANSI31 scanline cross-hatching, Studio 3D clipping gizmo, and 2D $F(x,y,z)$ SDF contour slice inspector.
+  - Dynamic `<section-view>` slicing, per-part ISO 128-50 ANSI31 cross-hatching, Studio 3D clipping gizmo, and 2D $F(x,y,z)$ SDF contour slice inspector.
+  - Multi-Part Assemblies v1 (`<assembly>`, `<repeat>`, multi-layer `<compose>`, `SE(3)` Gauss-Newton/QR mate solver, `<probe type="min-distance|interference">`, BOM JSON, zero-re-eval explode views, multi-body AP214 STEP export, and Studio Explode slider).
   - Experimental freestanding Edge SDK (`packages/edge-sdk`) and ESP32-C3 + 128×64 OLED example (`examples/esp32c3-oled-cad`).
 - **Next Geometry & Modeling Directions *(aligned with `README.md` Roadmap)*:**
   - **Conformal B-Rep / Implicit Collar Stitching:** Exact analytic/NURBS surface-surface intersection trim curves for cylinder-cylinder, cylinder-plane, and curved hybrid CSG seams.
   - **Visual Programming & Blockly Integration:** Bidirectional 1:1 Blockly / node-graph definitions lowering cleanly into canonical `.cdml`.
-  - **Post-Model Feature Queries & Multi-Part Assemblies:** Clearance/minimum-distance queries, kinematic mate connectors, interference detection, and BOM extraction.
+  - **Dynamic Assembly Kinematics:** Time-stepped multi-body motion playback, flexible sub-assembly overrides, and contact limits.
   - **Blender, FreeCAD & KiCad Bridges:** Native interop connectors built atop CDML, AP214 STEP, and SharedArrayBuffer field exchange.

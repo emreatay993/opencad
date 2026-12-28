@@ -373,6 +373,7 @@ pub const BRepSolid = struct {
     indices: std.ArrayList(u32) = .empty,
     triangle_to_topo_id: std.ArrayList(TopoId) = .empty,
     triangle_curvatures: std.ArrayList(FaceCurvature) = .empty,
+    triangle_part_ids: std.ArrayList(u16) = .empty,
     genus: usize = 0,
     shells: usize = 1,
     is_exact_medial_shell: bool = false,
@@ -415,6 +416,7 @@ pub const BRepSolid = struct {
         self.indices.deinit(self.allocator);
         self.triangle_to_topo_id.deinit(self.allocator);
         self.triangle_curvatures.deinit(self.allocator);
+        self.triangle_part_ids.deinit(self.allocator);
     }
 
     pub fn clone(self: *const BRepSolid, allocator: std.mem.Allocator, new_id: u32) !BRepSolid {
@@ -429,7 +431,109 @@ pub const BRepSolid = struct {
         try copy.indices.appendSlice(allocator, self.indices.items);
         try copy.triangle_to_topo_id.appendSlice(allocator, self.triangle_to_topo_id.items);
         try copy.triangle_curvatures.appendSlice(allocator, self.triangle_curvatures.items);
+        try copy.triangle_part_ids.appendSlice(allocator, self.triangle_part_ids.items);
         return copy;
+    }
+
+    /// Transform a point by a column-major 4x4 affine matrix.
+    pub fn transformPointMat4(m: [16]f32, p: Vec3d) Vec3d {
+        const m0: f64 = m[0];
+        const m1: f64 = m[1];
+        const m2: f64 = m[2];
+        const m4: f64 = m[4];
+        const m5: f64 = m[5];
+        const m6: f64 = m[6];
+        const m8: f64 = m[8];
+        const m9: f64 = m[9];
+        const m10: f64 = m[10];
+        const m12: f64 = m[12];
+        const m13: f64 = m[13];
+        const m14: f64 = m[14];
+        return Vec3d.init(
+            m0 * p.x + m4 * p.y + m8 * p.z + m12,
+            m1 * p.x + m5 * p.y + m9 * p.z + m13,
+            m2 * p.x + m6 * p.y + m10 * p.z + m14,
+        );
+    }
+
+    /// Transform a unit normal by the upper-left 3x3 of a column-major 4x4 matrix (supports rigid + uniform/non-uniform scale).
+    pub fn transformNormalMat4(m: [16]f32, n: Vec3d) Vec3d {
+        const a00: f64 = m[0];
+        const a10: f64 = m[1];
+        const a20: f64 = m[2];
+        const a01: f64 = m[4];
+        const a11: f64 = m[5];
+        const a21: f64 = m[6];
+        const a02: f64 = m[8];
+        const a12: f64 = m[9];
+        const a22: f64 = m[10];
+        // Cofactor matrix (= det * inv^T) handles non-uniform scale cleanly
+        const c00 = a11 * a22 - a12 * a21;
+        const c01 = -(a10 * a22 - a12 * a20);
+        const c02 = a10 * a21 - a11 * a20;
+        const c10 = -(a01 * a22 - a02 * a21);
+        const c11 = a00 * a22 - a02 * a20;
+        const c12 = -(a00 * a21 - a01 * a20);
+        const c20 = a01 * a12 - a02 * a11;
+        const c21 = -(a00 * a12 - a02 * a10);
+        const c22 = a00 * a11 - a01 * a10;
+        const out = Vec3d.init(
+            c00 * n.x + c01 * n.y + c02 * n.z,
+            c10 * n.x + c11 * n.y + c12 * n.z,
+            c20 * n.x + c21 * n.y + c22 * n.z,
+        );
+        return if (out.length() > 1e-12) out.normalize() else n;
+    }
+
+    /// Append a world-transformed copy of `src` into `self` tagged with `part_idx`.
+    pub fn appendTransformedMesh(self: *BRepSolid, src: *const BRepSolid, mat: [16]f32, part_idx: u16) !void {
+        const v_off: u32 = @intCast(self.vertices.items.len);
+        const a00: f64 = mat[0];
+        const a10: f64 = mat[1];
+        const a20: f64 = mat[2];
+        const a01: f64 = mat[4];
+        const a11: f64 = mat[5];
+        const a21: f64 = mat[6];
+        const a02: f64 = mat[8];
+        const a12: f64 = mat[9];
+        const a22: f64 = mat[10];
+        const det = a00 * (a11 * a22 - a12 * a21) - a01 * (a10 * a22 - a12 * a20) + a02 * (a10 * a21 - a11 * a20);
+        const flip_winding = det < 0.0;
+
+        try self.vertices.ensureUnusedCapacity(self.allocator, src.vertices.items.len);
+        try self.normals.ensureUnusedCapacity(self.allocator, src.vertices.items.len);
+        for (src.vertices.items, 0..) |v, vi| {
+            try self.vertices.append(self.allocator, transformPointMat4(mat, v));
+            const nrm = if (vi < src.normals.items.len) src.normals.items[vi] else Vec3d.init(0, 0, 1);
+            var tn = transformNormalMat4(mat, nrm);
+            if (flip_winding) tn = tn.scale(-1.0);
+            try self.normals.append(self.allocator, tn);
+        }
+
+        const tri_count = src.indices.items.len / 3;
+        try self.indices.ensureUnusedCapacity(self.allocator, tri_count * 3);
+        try self.triangle_to_topo_id.ensureUnusedCapacity(self.allocator, tri_count);
+        try self.triangle_curvatures.ensureUnusedCapacity(self.allocator, tri_count);
+        try self.triangle_part_ids.ensureUnusedCapacity(self.allocator, tri_count);
+
+        for (0..tri_count) |t| {
+            const idx0 = v_off + src.indices.items[t * 3 + 0];
+            const idx1 = v_off + src.indices.items[t * 3 + 1];
+            const idx2 = v_off + src.indices.items[t * 3 + 2];
+            if (flip_winding) {
+                try self.indices.appendSlice(self.allocator, &[_]u32{ idx0, idx2, idx1 });
+            } else {
+                try self.indices.appendSlice(self.allocator, &[_]u32{ idx0, idx1, idx2 });
+            }
+            const tid = if (t < src.triangle_to_topo_id.items.len)
+                src.triangle_to_topo_id.items[t]
+            else
+                makeTopoId(src.solid_id, SUBSHAPE_FACE, 1);
+            try self.triangle_to_topo_id.append(self.allocator, tid);
+            try self.triangle_curvatures.append(self.allocator, src.getCurvature(t));
+            try self.triangle_part_ids.append(self.allocator, part_idx);
+        }
+        self.invalidateBvh();
     }
 
     pub fn addTriangle(
@@ -539,6 +643,221 @@ pub fn makeEdgeKey(v0: u32, v1: u32) u64 {
     const min_v = @min(v0, v1);
     const max_v = @max(v0, v1);
     return (@as(u64, min_v) << 32) | @as(u64, max_v);
+}
+
+pub const PairProximityResult = struct {
+    min_distance: f64,
+    interfering: bool,
+};
+
+fn pointTriangleDistSq(p: Vec3d, a: Vec3d, b: Vec3d, c: Vec3d) f64 {
+    const ab = b.sub(a);
+    const ac = c.sub(a);
+    const ap = p.sub(a);
+    const d1 = ab.dot(ap);
+    const d2 = ac.dot(ap);
+    if (d1 <= 0.0 and d2 <= 0.0) return ap.dot(ap);
+
+    const bp = p.sub(b);
+    const d3 = ab.dot(bp);
+    const d4 = ac.dot(bp);
+    if (d3 >= 0.0 and d4 <= d3) return bp.dot(bp);
+
+    const vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0) {
+        const v = d1 / (d1 - d3);
+        const q = a.add(ab.scale(v));
+        const d = p.sub(q);
+        return d.dot(d);
+    }
+
+    const cp = p.sub(c);
+    const d5 = ab.dot(cp);
+    const d6 = ac.dot(cp);
+    if (d6 >= 0.0 and d5 <= d6) return cp.dot(cp);
+
+    const vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0) {
+        const w = d2 / (d2 - d6);
+        const q = a.add(ac.scale(w));
+        const d = p.sub(q);
+        return d.dot(d);
+    }
+
+    const va = d3 * d6 - d5 * d4;
+    if (va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0) {
+        const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        const q = b.add(c.sub(b).scale(w));
+        const d = p.sub(q);
+        return d.dot(d);
+    }
+
+    const denom = 1.0 / (va + vb + vc);
+    const v = vb * denom;
+    const w = vc * denom;
+    const q = a.add(ab.scale(v)).add(ac.scale(w));
+    const d = p.sub(q);
+    return d.dot(d);
+}
+
+fn pointStrictlyInsideWorldMesh(p: Vec3d, verts: []const Vec3d, indices: []const u32) bool {
+    // Ray along slightly tilted +X to avoid coplanar edge hits
+    const ray_dir = Vec3d.init(1.0, 0.13719, 0.07133).normalize();
+    const tri_count = indices.len / 3;
+    var hits: usize = 0;
+    for (0..tri_count) |t| {
+        const p0 = verts[indices[t * 3 + 0]];
+        const p1 = verts[indices[t * 3 + 1]];
+        const p2 = verts[indices[t * 3 + 2]];
+        // Fast distance-to-surface guard: ignore points lying on the boundary (<= 1e-3 mm)
+        if (pointTriangleDistSq(p, p0, p1, p2) <= 1e-6) return false;
+
+        const e1 = p1.sub(p0);
+        const e2 = p2.sub(p0);
+        const h = ray_dir.cross(e2);
+        const a = e1.dot(h);
+        if (@abs(a) < 1e-12) continue;
+        const f = 1.0 / a;
+        const s = p.sub(p0);
+        const u = f * s.dot(h);
+        if (u < 0.0 or u > 1.0) continue;
+        const q = s.cross(e1);
+        const v = f * ray_dir.dot(q);
+        if (v < 0.0 or u + v > 1.0) continue;
+        const dist = f * e2.dot(q);
+        if (dist > 1e-5) hits += 1;
+    }
+    return (hits & 1) == 1;
+}
+
+/// Computes minimum clearance distance (mm) and strict volumetric interference between two world-positioned solids.
+pub fn computeTransformedPairProximity(
+    alloc: std.mem.Allocator,
+    solid_a: *const BRepSolid,
+    mat_a: [16]f32,
+    solid_b: *const BRepSolid,
+    mat_b: [16]f32,
+) !PairProximityResult {
+    const va_len = solid_a.vertices.items.len;
+    const vb_len = solid_b.vertices.items.len;
+    const ta_len = solid_a.indices.items.len / 3;
+    const tb_len = solid_b.indices.items.len / 3;
+    if (va_len == 0 or vb_len == 0 or ta_len == 0 or tb_len == 0) {
+        return .{ .min_distance = 0.0, .interfering = false };
+    }
+
+    const verts_a = try alloc.alloc(Vec3d, va_len);
+    defer alloc.free(verts_a);
+    const verts_b = try alloc.alloc(Vec3d, vb_len);
+    defer alloc.free(verts_b);
+
+    var min_a = Vec3d.init(1e30, 1e30, 1e30);
+    var max_a = Vec3d.init(-1e30, -1e30, -1e30);
+    for (solid_a.vertices.items, 0..) |v, i| {
+        const w = BRepSolid.transformPointMat4(mat_a, v);
+        verts_a[i] = w;
+        min_a.x = @min(min_a.x, w.x);
+        min_a.y = @min(min_a.y, w.y);
+        min_a.z = @min(min_a.z, w.z);
+        max_a.x = @max(max_a.x, w.x);
+        max_a.y = @max(max_a.y, w.y);
+        max_a.z = @max(max_a.z, w.z);
+    }
+
+    var min_b = Vec3d.init(1e30, 1e30, 1e30);
+    var max_b = Vec3d.init(-1e30, -1e30, -1e30);
+    for (solid_b.vertices.items, 0..) |v, i| {
+        const w = BRepSolid.transformPointMat4(mat_b, v);
+        verts_b[i] = w;
+        min_b.x = @min(min_b.x, w.x);
+        min_b.y = @min(min_b.y, w.y);
+        min_b.z = @min(min_b.z, w.z);
+        max_b.x = @max(max_b.x, w.x);
+        max_b.y = @max(max_b.y, w.y);
+        max_b.z = @max(max_b.z, w.z);
+    }
+
+    // Broad-phase AABB gap
+    const aabb_overlap = (min_a.x < max_b.x - 1e-4 and max_a.x > min_b.x + 1e-4) and
+        (min_a.y < max_b.y - 1e-4 and max_a.y > min_b.y + 1e-4) and
+        (min_a.z < max_b.z - 1e-4 and max_a.z > min_b.z + 1e-4);
+
+    var interfering = false;
+    if (aabb_overlap) {
+        // Check vertices and triangle centroids of A inside B, and B inside A (strictly interior by > 1e-3 mm)
+        const stride_a = @max(@as(usize, 1), ta_len / 256);
+        var ta: usize = 0;
+        while (ta < ta_len and !interfering) : (ta += stride_a) {
+            const p0 = verts_a[solid_a.indices.items[ta * 3 + 0]];
+            const p1 = verts_a[solid_a.indices.items[ta * 3 + 1]];
+            const p2 = verts_a[solid_a.indices.items[ta * 3 + 2]];
+            const c = p0.add(p1).add(p2).scale(1.0 / 3.0);
+            if (c.x > min_b.x + 1e-4 and c.x < max_b.x - 1e-4 and
+                c.y > min_b.y + 1e-4 and c.y < max_b.y - 1e-4 and
+                c.z > min_b.z + 1e-4 and c.z < max_b.z - 1e-4)
+            {
+                if (pointStrictlyInsideWorldMesh(c, verts_b, solid_b.indices.items)) {
+                    interfering = true;
+                }
+            }
+        }
+        const stride_b = @max(@as(usize, 1), tb_len / 256);
+        var tb: usize = 0;
+        while (tb < tb_len and !interfering) : (tb += stride_b) {
+            const p0 = verts_b[solid_b.indices.items[tb * 3 + 0]];
+            const p1 = verts_b[solid_b.indices.items[tb * 3 + 1]];
+            const p2 = verts_b[solid_b.indices.items[tb * 3 + 2]];
+            const c = p0.add(p1).add(p2).scale(1.0 / 3.0);
+            if (c.x > min_a.x + 1e-4 and c.x < max_a.x - 1e-4 and
+                c.y > min_a.y + 1e-4 and c.y < max_a.y - 1e-4 and
+                c.z > min_a.z + 1e-4 and c.z < max_a.z - 1e-4)
+            {
+                if (pointStrictlyInsideWorldMesh(c, verts_a, solid_a.indices.items)) {
+                    interfering = true;
+                }
+            }
+        }
+    }
+
+    if (interfering) {
+        return .{ .min_distance = 0.0, .interfering = true };
+    }
+
+    // Narrow-phase symmetric vertex-to-triangle minimum distance (bounded work for large meshes)
+    var min_d2: f64 = 1e30;
+    const va_step = @max(@as(usize, 1), va_len / 256);
+    var ia: usize = 0;
+    while (ia < va_len) : (ia += va_step) {
+        const p = verts_a[ia];
+        for (0..tb_len) |tb| {
+            const d2 = pointTriangleDistSq(
+                p,
+                verts_b[solid_b.indices.items[tb * 3 + 0]],
+                verts_b[solid_b.indices.items[tb * 3 + 1]],
+                verts_b[solid_b.indices.items[tb * 3 + 2]],
+            );
+            if (d2 < min_d2) min_d2 = d2;
+        }
+    }
+    const vb_step = @max(@as(usize, 1), vb_len / 256);
+    var ib: usize = 0;
+    while (ib < vb_len) : (ib += vb_step) {
+        const p = verts_b[ib];
+        for (0..ta_len) |ta| {
+            const d2 = pointTriangleDistSq(
+                p,
+                verts_a[solid_a.indices.items[ta * 3 + 0]],
+                verts_a[solid_a.indices.items[ta * 3 + 1]],
+                verts_a[solid_a.indices.items[ta * 3 + 2]],
+            );
+            if (d2 < min_d2) min_d2 = d2;
+        }
+    }
+
+    return .{
+        .min_distance = if (min_d2 < 1e29) @sqrt(min_d2) else 0.0,
+        .interfering = false,
+    };
 }
 
 // ============================================================================

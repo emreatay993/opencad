@@ -368,7 +368,7 @@ console.log('=== [GATE 10] Automated Mesh Manifoldness & Euler-Poincaré Verific
     }
   }
   corpusFiles.push('benchmarks/scenes/S1_PrimBoolean.cdml');
-  assert.equal(corpusFiles.length, 24, `Expected 24 corpus CDML files, found ${corpusFiles.length}`);
+  assert.equal(corpusFiles.length, 26, `Expected 26 corpus CDML files, found ${corpusFiles.length}`);
 
   for (const file of corpusFiles) {
     const xml = fs.readFileSync(file, 'utf-8');
@@ -381,7 +381,7 @@ console.log('=== [GATE 10] Automated Mesh Manifoldness & Euler-Poincaré Verific
     assert.equal(m.orientationMismatches, 0, `${file}: orientMismatch=${m.orientationMismatches}`);
     assert.equal(m.degen, 0, `${file}: degen=${m.degen}`);
   }
-  console.log(`  [PASS] Full Corpus Manifoldness (${corpusFiles.length}/24 models): openE=0 nmE=0 om=0 degen=0`);
+  console.log(`  [PASS] Full Corpus Manifoldness (${corpusFiles.length}/26 models): openE=0 nmE=0 om=0 degen=0`);
 }
 
 console.log('[GATE 10 PASSED] Mesh Manifoldness, Euler-Poincaré, Helical Guard & Degenerate Contact Checks Verified.');

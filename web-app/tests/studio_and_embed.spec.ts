@@ -812,4 +812,35 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     await expect(page.locator('#code-pane')).toBeHidden();
   });
 
+  test('Multi-Part Assembly: bolted_flange_clamp BOM telemetry, zero-re-eval Explode slider, and multi-body STEP export', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/?cdml=/examples/assemblies/bolted_flange_clamp.cdml');
+    await page.waitForFunction(() => (window as any).__cadViewer?.meshManager?.getTriangleCount() > 0, { timeout: 25000 });
+
+    // Passive telemetry shows BOM part count & total mass
+    const massTxt = await page.locator('#telemetry-mass').textContent();
+    expect(massTxt).toContain('3 parts');
+    expect(massTxt).toContain('g');
+
+    // View popover exposes Explode slider ONLY for assemblies; dragging updates explode trails with zero CDML re-eval
+    const beforeEval = await page.evaluate(() => (window as any).__cadBridge.getEvalCount());
+    await page.locator('[data-testid="btn-view-menu"]').click();
+    await expect(page.locator('[data-testid="view-explode-section"]')).toBeVisible();
+    await page.locator('[data-testid="view-mode-shaded"]').click();
+
+    await page.locator('[data-testid="input-assembly-explode"]').evaluate((el: HTMLInputElement) => {
+      el.value = '100';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.waitForFunction(() => Boolean((window as any).__cadViewer?.meshManager?.explodeTrailLines?.visible), { timeout: 10000 });
+
+    const afterEval = await page.evaluate(() => (window as any).__cadBridge.getEvalCount());
+    expect(afterEval.evalCount).toBe(beforeEval.evalCount);
+
+    // Multi-body AP214 STEP export includes assembly occurrence & transform entities
+    const stepStr = await page.evaluate(() => (window as any).__exportStep());
+    expect(stepStr).toContain('NEXT_ASSEMBLY_USAGE_OCCURRENCE');
+    expect(stepStr).toContain('ITEM_DEFINED_TRANSFORMATION');
+  });
+
 });

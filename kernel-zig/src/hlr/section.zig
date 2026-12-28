@@ -13,6 +13,7 @@ pub const SectionSeg2D = struct {
     v0: f64,
     u1: f64,
     v1: f64,
+    part_id: u16 = 0,
 };
 
 pub const SectionSliceResult = struct {
@@ -53,15 +54,22 @@ inline fn signedHeightPerturbed(p: Vec3, origin: Vec3, n: Vec3) f64 {
     return d;
 }
 
-/// Slices a closed triangle mesh with plane `(origin, normal)` and projects cut segments
-/// onto the plane's orthonormal `(right, up)` 2D frame.
-pub fn sliceMeshByPlane(
+pub const PlaneSliceResult = struct {
+    basis: HlrMod.ViewBasis,
+    origin: Vec3,
+    outline: std.ArrayList(SectionSeg2D),
+};
+
+/// Slices triangles of a closed mesh (optionally filtered to one `part_filter`) with plane `(origin, normal)`.
+pub fn sliceMeshByPlaneFiltered(
     alloc: std.mem.Allocator,
     positions: []const f32,
     indices: []const u32,
+    part_ids: ?[]const u16,
+    part_filter: ?u16,
     origin_in: [3]f64,
     normal_in: [3]f64,
-) !struct { basis: HlrMod.ViewBasis, origin: Vec3, outline: std.ArrayList(SectionSeg2D) } {
+) !PlaneSliceResult {
     const origin = Vec3{ .x = origin_in[0], .y = origin_in[1], .z = origin_in[2] };
     const n = normalizeNormal(normal_in);
     const basis = HlrMod.ViewBasis.fromDir(n);
@@ -74,6 +82,10 @@ pub fn sliceMeshByPlane(
 
     var t: usize = 0;
     while (t < n_tris) : (t += 1) {
+        const tri_part: u16 = if (part_ids) |pids| (if (t < pids.len) pids[t] else 0) else 0;
+        if (part_filter) |pf| {
+            if (tri_part != pf) continue;
+        }
         const idx0 = indices[t * 3 + 0];
         const idx1 = indices[t * 3 + 1];
         const idx2 = indices[t * 3 + 2];
@@ -120,12 +132,25 @@ pub fn sliceMeshByPlane(
                     .v0 = p0.v,
                     .u1 = p1.u,
                     .v1 = p1.v,
+                    .part_id = tri_part,
                 });
             }
         }
     }
 
     return .{ .basis = basis, .origin = origin, .outline = outline };
+}
+
+/// Slices a closed triangle mesh with plane `(origin, normal)` and projects cut segments
+/// onto the plane's orthonormal `(right, up)` 2D frame.
+pub fn sliceMeshByPlane(
+    alloc: std.mem.Allocator,
+    positions: []const f32,
+    indices: []const u32,
+    origin_in: [3]f64,
+    normal_in: [3]f64,
+) !PlaneSliceResult {
+    return sliceMeshByPlaneFiltered(alloc, positions, indices, null, null, origin_in, normal_in);
 }
 
 /// Scanline even-odd cross-hatching strictly clipped inside the sliced contour polygon(s).
@@ -300,17 +325,102 @@ pub fn computeSectionSlice(
     hatch_angle_deg: f64,
     include_background: bool,
 ) !SectionSliceResult {
-    var sliced = try sliceMeshByPlane(alloc, positions, indices, origin_in, normal_in);
-    errdefer sliced.outline.deinit(alloc);
+    return computeSectionSliceWithParts(
+        alloc,
+        positions,
+        indices,
+        null,
+        origin_in,
+        normal_in,
+        hatch_spacing,
+        hatch_angle_deg,
+        include_background,
+    );
+}
 
-    var hatch = try generateClippedHatch(alloc, sliced.outline.items, hatch_spacing, hatch_angle_deg);
+fn partHatchParams(part_slot: usize, base_angle_deg: f64, base_spacing: f64) struct { angle: f64, spacing: f64 } {
+    return switch (part_slot % 6) {
+        0 => .{ .angle = base_angle_deg, .spacing = base_spacing },
+        1 => .{ .angle = -base_angle_deg, .spacing = base_spacing },
+        2 => .{ .angle = base_angle_deg + 15.0, .spacing = base_spacing * 0.85 },
+        3 => .{ .angle = -(base_angle_deg + 15.0), .spacing = base_spacing * 0.85 },
+        4 => .{ .angle = 30.0, .spacing = base_spacing * 1.15 },
+        else => .{ .angle = -30.0, .spacing = base_spacing * 1.15 },
+    };
+}
+
+/// Multi-part aware section slice: assigns distinct ISO 128-50 / ASME Y14.3 cross-hatch angles
+/// and staggered spacing per assembly part when `part_ids` contains multiple distinct parts.
+pub fn computeSectionSliceWithParts(
+    alloc: std.mem.Allocator,
+    positions: []const f32,
+    indices: []const u32,
+    part_ids: ?[]const u16,
+    origin_in: [3]f64,
+    normal_in: [3]f64,
+    hatch_spacing: f64,
+    hatch_angle_deg: f64,
+    include_background: bool,
+) !SectionSliceResult {
+    var unique_parts: std.ArrayList(u16) = .empty;
+    defer unique_parts.deinit(alloc);
+    if (part_ids) |pids| {
+        const n_tris = @min(indices.len / 3, pids.len);
+        for (0..n_tris) |t| {
+            const p = pids[t];
+            var found = false;
+            for (unique_parts.items) |ep| {
+                if (ep == p) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) try unique_parts.append(alloc, p);
+        }
+    }
+
+    var outline: std.ArrayList(SectionSeg2D) = .empty;
+    errdefer outline.deinit(alloc);
+    var hatch: std.ArrayList(SectionSeg2D) = .empty;
     errdefer hatch.deinit(alloc);
+
+    const origin = Vec3{ .x = origin_in[0], .y = origin_in[1], .z = origin_in[2] };
+    const basis = HlrMod.ViewBasis.fromDir(normalizeNormal(normal_in));
+
+    if (unique_parts.items.len > 1) {
+        for (unique_parts.items, 0..) |pid, slot| {
+            var ps = try sliceMeshByPlaneFiltered(alloc, positions, indices, part_ids, pid, origin_in, normal_in);
+            defer ps.outline.deinit(alloc);
+            if (ps.outline.items.len < 2) continue;
+
+            try outline.appendSlice(alloc, ps.outline.items);
+            const hp = partHatchParams(slot, hatch_angle_deg, hatch_spacing);
+            var ph = try generateClippedHatch(alloc, ps.outline.items, hp.spacing, hp.angle);
+            defer ph.deinit(alloc);
+            for (ph.items) |seg| {
+                try hatch.append(alloc, .{
+                    .u0 = seg.u0,
+                    .v0 = seg.v0,
+                    .u1 = seg.u1,
+                    .v1 = seg.v1,
+                    .part_id = pid,
+                });
+            }
+        }
+    } else {
+        var sliced = try sliceMeshByPlane(alloc, positions, indices, origin_in, normal_in);
+        defer sliced.outline.deinit(alloc);
+        try outline.appendSlice(alloc, sliced.outline.items);
+        var single_h = try generateClippedHatch(alloc, outline.items, hatch_spacing, hatch_angle_deg);
+        defer single_h.deinit(alloc);
+        try hatch.appendSlice(alloc, single_h.items);
+    }
 
     var bg: std.ArrayList(HlrMod.HlrSeg) = .empty;
     errdefer bg.deinit(alloc);
 
     if (include_background and positions.len >= 9 and indices.len >= 3) {
-        var clipped = try clipHalfSpaceTriangles(alloc, positions, indices, sliced.origin, sliced.basis.dir);
+        var clipped = try clipHalfSpaceTriangles(alloc, positions, indices, origin, basis.dir);
         defer clipped.pos.deinit(alloc);
         defer clipped.idx.deinit(alloc);
 
@@ -324,11 +434,11 @@ pub fn computeSectionSlice(
             );
             defer bg_mesh.deinit();
 
-            var raw_bg = try HlrMod.computeHlr(alloc, &bg_mesh, sliced.basis, HlrMod.EDGE_ALL_PART, false);
+            var raw_bg = try HlrMod.computeHlr(alloc, &bg_mesh, basis, HlrMod.EDGE_ALL_PART, false);
             defer raw_bg.deinit(alloc);
 
-            const ou = sliced.origin.dot(sliced.basis.right);
-            const ov = sliced.origin.dot(sliced.basis.up);
+            const ou = origin.dot(basis.right);
+            const ov = origin.dot(basis.up);
             for (raw_bg.items) |seg| {
                 if (seg.layer == .hidden) continue;
                 try bg.append(alloc, .{
@@ -344,9 +454,9 @@ pub fn computeSectionSlice(
     }
 
     return .{
-        .basis = sliced.basis,
-        .origin = sliced.origin,
-        .outline = sliced.outline,
+        .basis = basis,
+        .origin = origin,
+        .outline = outline,
         .hatch = hatch,
         .background = bg,
     };
@@ -364,10 +474,26 @@ pub fn exportSectionSvg(
     include_background: bool,
     scale: f64,
 ) ![]u8 {
-    var sec = try computeSectionSlice(
+    return exportSectionSvgWithParts(alloc, positions, indices, null, origin_in, normal_in, hatch_spacing, hatch_angle_deg, include_background, scale);
+}
+
+pub fn exportSectionSvgWithParts(
+    alloc: std.mem.Allocator,
+    positions: []const f32,
+    indices: []const u32,
+    part_ids: ?[]const u16,
+    origin_in: [3]f64,
+    normal_in: [3]f64,
+    hatch_spacing: f64,
+    hatch_angle_deg: f64,
+    include_background: bool,
+    scale: f64,
+) ![]u8 {
+    var sec = try computeSectionSliceWithParts(
         alloc,
         positions,
         indices,
+        part_ids,
         origin_in,
         normal_in,
         hatch_spacing,
@@ -421,8 +547,8 @@ pub fn exportSectionSvg(
     }
     try buf.appendSlice(alloc, "  </g>\n  <g id=\"section-hatch\" stroke=\"#52525B\" stroke-width=\"0.22\" fill=\"none\" stroke-linecap=\"round\">\n");
     for (sec.hatch.items) |s| {
-        try buf.print(alloc, "    <line x1=\"{d:.4}\" y1=\"{d:.4}\" x2=\"{d:.4}\" y2=\"{d:.4}\"/>\n", .{
-            s.u0 * scale, -s.v0 * scale, s.u1 * scale, -s.v1 * scale,
+        try buf.print(alloc, "    <line data-part=\"{d}\" x1=\"{d:.4}\" y1=\"{d:.4}\" x2=\"{d:.4}\" y2=\"{d:.4}\"/>\n", .{
+            s.part_id, s.u0 * scale, -s.v0 * scale, s.u1 * scale, -s.v1 * scale,
         });
     }
     try buf.appendSlice(alloc, "  </g>\n  <g id=\"section-outline\" stroke=\"#09090B\" stroke-width=\"0.65\" fill=\"none\" stroke-linecap=\"round\">\n");
@@ -447,10 +573,26 @@ pub fn exportSectionDxf(
     include_background: bool,
     scale: f64,
 ) ![]u8 {
-    var sec = try computeSectionSlice(
+    return exportSectionDxfWithParts(alloc, positions, indices, null, origin_in, normal_in, hatch_spacing, hatch_angle_deg, include_background, scale);
+}
+
+pub fn exportSectionDxfWithParts(
+    alloc: std.mem.Allocator,
+    positions: []const f32,
+    indices: []const u32,
+    part_ids: ?[]const u16,
+    origin_in: [3]f64,
+    normal_in: [3]f64,
+    hatch_spacing: f64,
+    hatch_angle_deg: f64,
+    include_background: bool,
+    scale: f64,
+) ![]u8 {
+    var sec = try computeSectionSliceWithParts(
         alloc,
         positions,
         indices,
+        part_ids,
         origin_in,
         normal_in,
         hatch_spacing,

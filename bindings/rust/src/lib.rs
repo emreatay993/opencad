@@ -355,8 +355,20 @@ pub mod runtime {
         pub fn to_stl(&mut self, binary: bool) -> Result<Vec<u8>, String> {
             self.session.export_stl(binary)
         }
+        pub fn to_part_stl(&mut self, instance_idx: u32, binary: bool) -> Result<Vec<u8>, String> {
+            self.session.export_part_stl(instance_idx, binary)
+        }
         pub fn to_step(&mut self) -> Result<String, String> {
             self.session.export_step()
+        }
+        pub fn bom_json(&mut self) -> Result<Option<String>, String> {
+            self.session.bom_json()
+        }
+        pub fn assembly_json(&mut self) -> Result<Option<String>, String> {
+            self.session.assembly_json()
+        }
+        pub fn set_explode(&mut self, factor: f32) -> Result<u32, String> {
+            self.session.set_explode(factor)
         }
         pub fn to_image_png(&mut self, view_preset: u32, width: u32, height: u32) -> Result<Vec<u8>, String> {
             self.session.export_image_png(view_preset, width, height)
@@ -678,6 +690,69 @@ pub mod runtime {
                 return Ok(Vec::new());
             }
             self.mem.read_bytes(&self.store, ptr, len)
+        }
+
+        pub fn export_part_stl(&mut self, instance_idx: u32, binary: bool) -> Result<Vec<u8>, String> {
+            let exp_fn = self
+                .instance
+                .get_typed_func::<(u32, u32), u32>(&mut self.store, "cdml_export_part_stl")
+                .map_err(|e| e.to_string())?;
+            let len = exp_fn
+                .call(&mut self.store, (instance_idx, if binary { 1 } else { 0 }))
+                .map_err(|e| e.to_string())? as usize;
+            let get_ptr = self
+                .instance
+                .get_typed_func::<(), u32>(&mut self.store, "get_stl_ptr")
+                .map_err(|e| e.to_string())?;
+            let ptr = get_ptr.call(&mut self.store, ()).map_err(|e| e.to_string())? as usize;
+            if ptr == 0 || len == 0 {
+                return Ok(Vec::new());
+            }
+            self.mem.read_bytes(&self.store, ptr, len)
+        }
+
+        pub fn bom_json(&mut self) -> Result<Option<String>, String> {
+            let get_ptr = self
+                .instance
+                .get_typed_func::<(), u32>(&mut self.store, "cdml_get_bom_json_ptr")
+                .map_err(|e| e.to_string())?;
+            let get_len = self
+                .instance
+                .get_typed_func::<(), u32>(&mut self.store, "cdml_get_bom_json_len")
+                .map_err(|e| e.to_string())?;
+            let ptr = get_ptr.call(&mut self.store, ()).map_err(|e| e.to_string())? as usize;
+            let len = get_len.call(&mut self.store, ()).map_err(|e| e.to_string())? as usize;
+            if ptr == 0 || len == 0 {
+                return Ok(None);
+            }
+            let raw = self.mem.read_bytes(&self.store, ptr, len)?;
+            Ok(Some(String::from_utf8_lossy(&raw).into_owned()))
+        }
+
+        pub fn assembly_json(&mut self) -> Result<Option<String>, String> {
+            let get_ptr = self
+                .instance
+                .get_typed_func::<(), u32>(&mut self.store, "cdml_get_assembly_json_ptr")
+                .map_err(|e| e.to_string())?;
+            let get_len = self
+                .instance
+                .get_typed_func::<(), u32>(&mut self.store, "cdml_get_assembly_json_len")
+                .map_err(|e| e.to_string())?;
+            let ptr = get_ptr.call(&mut self.store, ()).map_err(|e| e.to_string())? as usize;
+            let len = get_len.call(&mut self.store, ()).map_err(|e| e.to_string())? as usize;
+            if ptr == 0 || len == 0 {
+                return Ok(None);
+            }
+            let raw = self.mem.read_bytes(&self.store, ptr, len)?;
+            Ok(Some(String::from_utf8_lossy(&raw).into_owned()))
+        }
+
+        pub fn set_explode(&mut self, factor: f32) -> Result<u32, String> {
+            let exp_fn = self
+                .instance
+                .get_typed_func::<f32, u32>(&mut self.store, "cdml_assembly_set_explode")
+                .map_err(|e| e.to_string())?;
+            exp_fn.call(&mut self.store, factor).map_err(|e| e.to_string())
         }
 
         pub fn export_step(&mut self) -> Result<String, String> {

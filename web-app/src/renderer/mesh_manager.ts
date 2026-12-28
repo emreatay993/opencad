@@ -29,6 +29,7 @@ export class MeshManager {
 
   public highlightFaceMesh: THREE.Mesh;
   public highlightEdgeLines: THREE.LineSegments;
+  public explodeTrailLines: THREE.LineSegments;
   public instancedMesh: THREE.InstancedMesh | null = null;
   public instancedGroup: THREE.Group | null = null;
   public lodGroup: THREE.LOD | null = null;
@@ -116,6 +117,19 @@ export class MeshManager {
     this.highlightEdgeLines.visible = false;
     this.highlightEdgeLines.renderOrder = 999;
     this.group.add(this.highlightEdgeLines);
+
+    // 5. Assembly Explode Trail Lines (dashed Cobalt Azure, shown only when explode > 0)
+    const trailMat = new THREE.LineDashedMaterial({
+      color: 0x0c71e4,
+      dashSize: 2.5,
+      gapSize: 1.5,
+      transparent: true,
+      opacity: 0.78,
+    });
+    this.explodeTrailLines = new THREE.LineSegments(new THREE.BufferGeometry(), trailMat);
+    this.explodeTrailLines.name = 'cad-explode-trails';
+    this.explodeTrailLines.visible = false;
+    this.group.add(this.explodeTrailLines);
   }
 
   public getTriangleCount(): number {
@@ -138,6 +152,7 @@ export class MeshManager {
     positions: Float32Array;
     normals: Float32Array;
     indices: Uint32Array;
+    partIds?: Uint16Array;
     edgeVertices?: Float32Array;
     vertexCount: number;
     triangleCount: number;
@@ -148,6 +163,10 @@ export class MeshManager {
       instances: Float32Array;
     }>;
     bbox?: Float64Array;
+    assembly?: {
+      instances?: Array<{ part_index?: number; color?: string | null }>;
+      trails?: Array<{ start: [number, number, number]; end: [number, number, number] }>;
+    } | null;
   }): void {
     const hasInstances = Array.isArray(mesh.instanceTemplates) && mesh.instanceTemplates.length > 0;
     const rawBuffers: CadMeshRawBuffers = {
@@ -167,6 +186,73 @@ export class MeshManager {
       },
     };
     this.updateGeometry(rawBuffers);
+
+    // Multi-part assembly per-part vertex shading + dashed explode trails
+    const hasMultiParts =
+      mesh.partIds &&
+      mesh.partIds.length > 0 &&
+      mesh.assembly &&
+      Array.isArray(mesh.assembly.instances) &&
+      mesh.assembly.instances.length > 1;
+
+    if (hasMultiParts && mesh.partIds && mesh.assembly?.instances) {
+      const palette = ['#94A3B8', '#64748B', '#475569', '#334155', '#7C8EA6', '#52637A'];
+      const partColors = new Map<number, THREE.Color>();
+      for (const inst of mesh.assembly.instances) {
+        const pid = inst.part_index ?? 0;
+        const hex = inst.color && /^#[0-9a-fA-F]{6}$/.test(inst.color) ? inst.color : palette[pid % palette.length];
+        partColors.set(pid, new THREE.Color(hex));
+      }
+      const geom = this.solidMesh.geometry;
+      const posAttr = geom.getAttribute('position');
+      if (posAttr && !geom.index && posAttr.count === mesh.partIds.length * 3) {
+        const colors = new Float32Array(posAttr.count * 3);
+        const triCount = mesh.partIds.length;
+        for (let t = 0; t < triCount; t++) {
+          const c = partColors.get(mesh.partIds[t]) ?? new THREE.Color(palette[mesh.partIds[t] % palette.length]);
+          for (let k = 0; k < 3; k++) {
+            const base = (t * 3 + k) * 3;
+            colors[base + 0] = c.r;
+            colors[base + 1] = c.g;
+            colors[base + 2] = c.b;
+          }
+        }
+        geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        this.shadedSolidMaterial.color.setHex(0xffffff);
+        this.shadedSolidMaterial.vertexColors = true;
+        this.shadedSolidMaterial.needsUpdate = true;
+      }
+    } else {
+      this.shadedSolidMaterial.color.setHex(0xd4d8df);
+      this.shadedSolidMaterial.vertexColors = false;
+      this.shadedSolidMaterial.needsUpdate = true;
+    }
+
+    // Re-apply active shading mode so switching vars/explode preserves Normal/Shaded/Wire
+    this.setShadingMode(this.currentShadingMode);
+
+    // Update dashed explode trails
+    const trails = mesh.assembly?.trails;
+    if (Array.isArray(trails) && trails.length > 0) {
+      const pts = new Float32Array(trails.length * 6);
+      for (let i = 0; i < trails.length; i++) {
+        const tr = trails[i];
+        pts[i * 6 + 0] = tr.start[0];
+        pts[i * 6 + 1] = tr.start[1];
+        pts[i * 6 + 2] = tr.start[2];
+        pts[i * 6 + 3] = tr.end[0];
+        pts[i * 6 + 4] = tr.end[1];
+        pts[i * 6 + 5] = tr.end[2];
+      }
+      const tGeo = new THREE.BufferGeometry();
+      tGeo.setAttribute('position', new THREE.BufferAttribute(pts, 3));
+      this.explodeTrailLines.geometry.dispose();
+      this.explodeTrailLines.geometry = tGeo;
+      this.explodeTrailLines.computeLineDistances();
+      this.explodeTrailLines.visible = true;
+    } else {
+      this.explodeTrailLines.visible = false;
+    }
 
     if (hasInstances && mesh.instanceTemplates) {
       this.clearInstancedGroup();

@@ -56,19 +56,24 @@ pub const Quaternion = struct {
     }
 
     pub fn rotate(self: Quaternion, p: Vec3) Vec3 {
-        // v' = q * v * q^-1
+        // Exact Rodrigues formula: v' = v + 2*w*(q_xyz x v) + 2*(q_xyz x (q_xyz x v))
+        // Preserves ||p|| exactly (including p = 0 -> 0) without normalizing p.
         const px = @as(f64, @floatCast(p.x));
         const py = @as(f64, @floatCast(p.y));
         const pz = @as(f64, @floatCast(p.z));
 
-        const qv = Quaternion{ .w = 0.0, .x = px, .y = py, .z = pz };
-        const q_inv = Quaternion{ .w = self.w, .x = -self.x, .y = -self.y, .z = -self.z };
-        const res = self.mul(qv).mul(q_inv);
+        const tx = 2.0 * (self.y * pz - self.z * py);
+        const ty = 2.0 * (self.z * px - self.x * pz);
+        const tz = 2.0 * (self.x * py - self.y * px);
+
+        const rx = px + self.w * tx + (self.y * tz - self.z * ty);
+        const ry = py + self.w * ty + (self.z * tx - self.x * tz);
+        const rz = pz + self.w * tz + (self.x * ty - self.y * tx);
 
         return Vec3.init(
-            @as(f32, @floatCast(res.x)),
-            @as(f32, @floatCast(res.y)),
-            @as(f32, @floatCast(res.z)),
+            @as(f32, @floatCast(rx)),
+            @as(f32, @floatCast(ry)),
+            @as(f32, @floatCast(rz)),
         );
     }
 };

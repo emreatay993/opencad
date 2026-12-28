@@ -760,6 +760,43 @@ pub fn renderCutawayToImage(
     edge_mask: u8,
     flags: u32,
 ) ![]u8 {
+    return renderCutawayToImageWithParts(
+        allocator,
+        mesh,
+        positions,
+        indices,
+        null,
+        view,
+        clip_origin_in,
+        clip_normal_in,
+        hatch_spacing,
+        hatch_angle_deg,
+        req_width,
+        req_height,
+        format,
+        edge_mask,
+        flags,
+    );
+}
+
+/// Multi-part aware 3D cutaway image with distinct per-part ANSI31 cross-hatching on the cut cap.
+pub fn renderCutawayToImageWithParts(
+    allocator: std.mem.Allocator,
+    mesh: *const hlr.PartEdgeMesh,
+    positions: []const f32,
+    indices: []const u32,
+    part_ids: ?[]const u16,
+    view: hlr.ViewBasis,
+    clip_origin_in: [3]f64,
+    clip_normal_in: [3]f64,
+    hatch_spacing: f64,
+    hatch_angle_deg: f64,
+    req_width: u32,
+    req_height: u32,
+    format: ImageFormat,
+    edge_mask: u8,
+    flags: u32,
+) ![]u8 {
     const shaded_fill = (flags & FLAG_SHADED) != 0;
     const highlight_backface = (flags & FLAG_HIGHLIGHT_BACKFACE) != 0;
     const width: u32 = std.math.clamp(req_width, 64, 4096);
@@ -833,11 +870,20 @@ pub fn renderCutawayToImage(
         );
     }
 
-    // 2. Compute exact section cut polygon + ANSI31 hatch and project onto the cut plane in 3D
-    var sliced = try section.sliceMeshByPlane(allocator, positions, indices, clip_origin_in, .{ clip_normal.x, clip_normal.y, clip_normal.z });
-    defer sliced.outline.deinit(allocator);
-    var hatch = try section.generateClippedHatch(allocator, sliced.outline.items, hatch_spacing, hatch_angle_deg);
-    defer hatch.deinit(allocator);
+    // 2. Compute exact section cut polygon + per-part ANSI31 hatch and project onto the cut plane in 3D
+    var sliced = try section.computeSectionSliceWithParts(
+        allocator,
+        positions,
+        indices,
+        part_ids,
+        clip_origin_in,
+        .{ clip_normal.x, clip_normal.y, clip_normal.z },
+        hatch_spacing,
+        hatch_angle_deg,
+        false,
+    );
+    defer sliced.deinit(allocator);
+    const hatch = sliced.hatch;
 
     const toWorldOnCutPlane = struct {
         fn pt(b: hlr.ViewBasis, o: hlr.Vec3, u: f64, v: f64) hlr.Vec3 {

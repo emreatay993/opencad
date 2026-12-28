@@ -7,6 +7,7 @@ const Command = enum {
     @"export",
     render,
     section,
+    bom,
     info,
     completions,
     help,
@@ -55,6 +56,7 @@ const CliOptions = struct {
     hatch_angle: f64 = 45.0,
     include_bg: bool = true,
     cutaway: bool = false,
+    explode: f32 = 0.0,
     half_u: f64 = 50.0,
     half_v: f64 = 50.0,
     grid_res: u32 = 64,
@@ -168,6 +170,7 @@ fn printUsage(io: std.Io) void {
         \\  --hatch-angle <deg>        Cross-hatch angle in degrees (default: 45.0)
         \\  --no-bg                    Disable background HLR edges in section view
         \\  --cutaway                  Render 3D half-space cutaway PNG/PPM/BMP with hatched cut cap
+        \\  --explode <factor>         Explode multi-part assemblies (0.0..4.0) before render/export
         \\  --half-u <mm>              SDF slice half-extent U (default: 50.0)
         \\  --half-v <mm>              SDF slice half-extent V (default: 50.0)
         \\  --res <N>                  SDF slice grid resolution (default: 64)
@@ -341,6 +344,9 @@ fn parseArgs(alloc: std.mem.Allocator, raw_args: std.process.Args) !CliOptions {
             opts.include_bg = false;
         } else if (std.mem.eql(u8, arg, "--cutaway")) {
             opts.cutaway = true;
+        } else if (std.mem.eql(u8, arg, "--explode")) {
+            const v = it.next() orelse return error.MissingFlagValue;
+            opts.explode = std.fmt.parseFloat(f32, v) catch return error.InvalidFlagValue;
         } else if (std.mem.eql(u8, arg, "--half-u")) {
             const v = it.next() orelse return error.MissingFlagValue;
             opts.half_u = std.fmt.parseFloat(f64, v) catch return error.InvalidFlagValue;
@@ -359,6 +365,7 @@ fn parseArgs(alloc: std.mem.Allocator, raw_args: std.process.Args) !CliOptions {
             else if (std.mem.eql(u8, arg, "export")) opts.cmd = .@"export"
             else if (std.mem.eql(u8, arg, "render")) opts.cmd = .render
             else if (std.mem.eql(u8, arg, "section")) opts.cmd = .section
+            else if (std.mem.eql(u8, arg, "bom")) opts.cmd = .bom
             else if (std.mem.eql(u8, arg, "info")) opts.cmd = .info
             else if (std.mem.eql(u8, arg, "completions")) opts.cmd = .completions
             else if (std.mem.eql(u8, arg, "help")) opts.cmd = .help
@@ -425,6 +432,10 @@ fn evaluateDocumentWithOptions(alloc: std.mem.Allocator, io: std.Io, opts: *cons
     for (opts.vars.items) |v| {
         status = k.cdml_set_var(v.id.ptr, v.id.len, v.val);
         if (status != 0) return status;
+    }
+
+    if (opts.explode > 0.0) {
+        _ = k.cdml_assembly_set_explode(opts.explode);
     }
 
     const active_h = k.cdml_get_active_solid();
@@ -852,6 +863,10 @@ fn runExport(alloc: std.mem.Allocator, io: std.Io, opts: *const CliOptions) !u8 
     }
 
     const fmt = opts.format orelse inferFormatFromOutput(opts.output_path) orelse "step";
+    if (opts.explode > 0.0) {
+        _ = k.cdml_assembly_set_explode(opts.explode);
+    }
+
     const active_h = k.cdml_get_active_solid();
     if (active_h == 0) {
         writeErr(io, "Error: no active solid produced\n");
@@ -1110,6 +1125,23 @@ fn runSection(alloc: std.mem.Allocator, io: std.Io, opts: *const CliOptions) !u8
     return 0;
 }
 
+fn runBom(alloc: std.mem.Allocator, io: std.Io, opts: *const CliOptions) !u8 {
+    const status = try evaluateDocumentWithOptions(alloc, io, opts);
+    if (status != 0) {
+        printErrFmt(alloc, io, "Error (0x{X:0>4}): {s}\n", .{ status, getDiagnosticJsonSlice() });
+        return 1;
+    }
+    const ptr = k.cdml_get_bom_json_ptr();
+    const len = k.cdml_get_bom_json_len();
+    if (ptr != null and len > 0) {
+        const line = try std.fmt.allocPrint(alloc, "{s}\n", .{ptr.?[0..len]});
+        try writeOutputTarget(io, opts.output_path, line);
+    } else {
+        try writeOutputTarget(io, opts.output_path, "{\"assembly_id\":null,\"total_parts\":0,\"total_instances\":0,\"parts\":[]}\n");
+    }
+    return 0;
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const alloc = init.arena.allocator();
     const io = init.io;
@@ -1166,6 +1198,7 @@ pub fn main(init: std.process.Init) !u8 {
         .@"export" => try runExport(alloc, io, &opts),
         .render => try runRender(alloc, io, &opts),
         .section => try runSection(alloc, io, &opts),
+        .bom => try runBom(alloc, io, &opts),
         else => 0,
     };
 }

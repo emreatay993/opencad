@@ -2771,7 +2771,67 @@ pub export fn solid_tessellate(
 }
 
 pub export fn solid_export_step(solid_h: u64) u32 {
+    if (cdml.evaluator.active_evaluator) |*ev| {
+        if (ev.assembly_state.active and ev.assembly_state.instances.items.len > 0 and
+            (solid_h == ev.assembly_state.compound_solid_h or solid_h == 0))
+        {
+            const alloc = memory.getAllocator();
+            const step_insts = alloc.alloc(tess_export.StepAssemblyInstance, ev.assembly_state.instances.items.len) catch return 0;
+            defer alloc.free(step_insts);
+            for (ev.assembly_state.instances.items, 0..) |inst, i| {
+                step_insts[i] = .{
+                    .id = inst.id,
+                    .ref_id = inst.ref_id,
+                    .solid_handle = inst.solid_handle,
+                    .transform = inst.active_transform,
+                };
+            }
+            const asm_name = ev.assembly_state.assembly_id orelse "OpenCAD_Assembly";
+            return tess_export.solid_export_step_assembly(asm_name, step_insts, &wasm_step_export_buf);
+        }
+    }
     return tess_export.solid_export_step(solid_h, &wasm_step_export_buf);
+}
+
+pub export fn cdml_export_part_stl(instance_idx: u32, binary: u32) u32 {
+    const ev = if (cdml.evaluator.active_evaluator) |*e| e else return 0;
+    if (!ev.assembly_state.active or instance_idx >= ev.assembly_state.instances.items.len) return 0;
+    const inst = ev.assembly_state.instances.items[instance_idx];
+    const src = tess_export.getSolidMesh(inst.solid_handle) orelse return 0;
+
+    const p_alloc = memory.persistent_allocator;
+    var tmp_solid = surface_brep.BRepSolid.init(p_alloc, 0);
+    tmp_solid.appendTransformedMesh(src, inst.active_transform, inst.part_index) catch {
+        tmp_solid.deinit();
+        return 0;
+    };
+    const tmp_h = surface_brep.registerImportedBrep(tmp_solid) catch {
+        tmp_solid.deinit();
+        return 0;
+    };
+    defer surface_brep.solid_free(tmp_h);
+    return tess_export.solid_export_stl(tmp_h, binary != 0, &wasm_stl_export_buf);
+}
+
+pub export fn get_triangle_part_ids_ptr() ?[*]const u16 {
+    if (surface_brep.solid_brep_store.getPtr(tess_export.active_tess_solid_h)) |s| {
+        if (s.triangle_part_ids.items.len > 0) return s.triangle_part_ids.items.ptr;
+    }
+    return null;
+}
+
+pub export fn get_triangle_part_ids_len() u32 {
+    if (surface_brep.solid_brep_store.getPtr(tess_export.active_tess_solid_h)) |s| {
+        return @intCast(s.triangle_part_ids.items.len);
+    }
+    return 0;
+}
+
+fn activeTrianglePartIds() ?[]const u16 {
+    if (surface_brep.solid_brep_store.getPtr(tess_export.active_tess_solid_h)) |s| {
+        if (s.triangle_part_ids.items.len > 0) return s.triangle_part_ids.items;
+    }
+    return null;
 }
 
 pub export fn solid_export_stl(solid_h: u64, binary: bool) u32 {
@@ -2964,6 +3024,26 @@ pub export fn cdml_get_materials_json_ptr() ?[*]const u8 {
 
 pub export fn cdml_get_materials_json_len() usize {
     return cdml.cdml_get_materials_json_len();
+}
+
+pub export fn cdml_get_bom_json_ptr() ?[*]const u8 {
+    return cdml.cdml_get_bom_json_ptr();
+}
+
+pub export fn cdml_get_bom_json_len() usize {
+    return cdml.cdml_get_bom_json_len();
+}
+
+pub export fn cdml_get_assembly_json_ptr() ?[*]const u8 {
+    return cdml.cdml_get_assembly_json_ptr();
+}
+
+pub export fn cdml_get_assembly_json_len() usize {
+    return cdml.cdml_get_assembly_json_len();
+}
+
+pub export fn cdml_assembly_set_explode(factor: f32) u32 {
+    return cdml.cdml_assembly_set_explode(factor);
 }
 
 pub export fn cdml_get_materials_json(out_ptr: ?*u32, out_len: ?*u32) u32 {
@@ -3589,10 +3669,11 @@ pub export fn section_slice_active_svg(
     const idx_len = get_indices_len();
     if (pos_len == 0 or idx_len == 0) return 1;
 
-    wasm_hlr_buf = HlrSection.exportSectionSvg(
+    wasm_hlr_buf = HlrSection.exportSectionSvgWithParts(
         alloc,
         pos_ptr[0..pos_len],
         idx_ptr[0..idx_len],
+        activeTrianglePartIds(),
         .{ ox, oy, oz },
         .{ nx, ny, nz },
         hatch_spacing,
@@ -3625,10 +3706,11 @@ pub export fn section_slice_active_dxf(
     const idx_len = get_indices_len();
     if (pos_len == 0 or idx_len == 0) return 1;
 
-    wasm_hlr_buf = HlrSection.exportSectionDxf(
+    wasm_hlr_buf = HlrSection.exportSectionDxfWithParts(
         alloc,
         pos_ptr[0..pos_len],
         idx_ptr[0..idx_len],
+        activeTrianglePartIds(),
         .{ ox, oy, oz },
         .{ nx, ny, nz },
         hatch_spacing,
@@ -3664,10 +3746,11 @@ pub export fn section_render_active_image(
     const idx_len = get_indices_len();
     if (pos_len == 0 or idx_len == 0) return 1;
 
-    var sec = HlrSection.computeSectionSlice(
+    var sec = HlrSection.computeSectionSliceWithParts(
         alloc,
         pos_ptr[0..pos_len],
         idx_ptr[0..idx_len],
+        activeTrianglePartIds(),
         .{ ox, oy, oz },
         .{ nx, ny, nz },
         hatch_spacing,
@@ -3731,11 +3814,12 @@ pub export fn hlr_render_active_cutaway_image(
         1 => .bmp,
         else => .png,
     };
-    wasm_render_buf = HlrRaster.renderCutawayToImage(
+    wasm_render_buf = HlrRaster.renderCutawayToImageWithParts(
         alloc,
         &part_mesh,
         pos_ptr[0..pos_len],
         idx_ptr[0..idx_len],
+        activeTrianglePartIds(),
         view,
         .{ ox, oy, oz },
         .{ nx, ny, nz },
@@ -4076,4 +4160,161 @@ test "cdml_probe_triangle returns exact planar & cylindrical curvature and 192-b
         }
     }
     try std.testing.expect(found_lateral);
+}
+
+test "Release 2: CDML <repeat>, <compose>, and <assembly> with mates, BOM, probes, explode, multi-body STEP, and per-part section" {
+    _ = cad_kernel_init();
+    defer _ = cad_kernel_deinit();
+
+    const asm_doc =
+        \\<cdml version="1.1" units="mm">
+        \\  <defs>
+        \\    <var id="gap" value="4.0" min="0.0" max="20.0" unit="mm"/>
+        \\    <material id="al6061" name="Aluminum 6061" color="#64748B">
+        \\      <prop name="rho" value="2.7" unit="g/cm3"/>
+        \\    </material>
+        \\    <material id="steel" name="Steel 1045" color="#334155">
+        \\      <prop name="rho" value="7.85" unit="g/cm3"/>
+        \\    </material>
+        \\  </defs>
+        \\  <body>
+        \\    <sketch id="sk_base" chart="XY">
+        \\      <wire id="w_base" closed="true" role="outer">
+        \\        <polyline pts="-20 -20; 20 -20; 20 20; -20 20"/>
+        \\      </wire>
+        \\    </sketch>
+        \\    <brep id="base_plate" material="al6061">
+        \\      <sweep id="sw_base" sketch="sk_base" cap-ends="true">
+        \\        <trajectory><translate x="0" y="0" z-expr="8 * v"/></trajectory>
+        \\      </sweep>
+        \\    </brep>
+        \\
+        \\    <sketch id="sk_jaw" chart="XY">
+        \\      <wire id="w_jaw" closed="true" role="outer">
+        \\        <polyline pts="-12 -12; 12 -12; 12 12; -12 12"/>
+        \\      </wire>
+        \\    </sketch>
+        \\    <brep id="top_jaw" material="steel">
+        \\      <sweep id="sw_jaw" sketch="sk_jaw" cap-ends="true">
+        \\        <trajectory><translate x="0" y="0" z-expr="6 * v"/></trajectory>
+        \\      </sweep>
+        \\    </brep>
+        \\
+        \\    <sketch id="sk_pin" chart="XY">
+        \\      <wire id="w_pin" closed="true" role="outer">
+        \\        <param-curve id="c_pin" param="t" domain="0 1" u-expr="2.5*cos(2*PI*t)" v-expr="2.5*sin(2*PI*t)"/>
+        \\      </wire>
+        \\    </sketch>
+        \\    <brep id="bolt" material="steel">
+        \\      <sweep id="sw_bolt" sketch="sk_pin" cap-ends="true">
+        \\        <trajectory><translate x="0" y="0" z-expr="18 * v"/></trajectory>
+        \\      </sweep>
+        \\    </brep>
+        \\
+        \\    <repeat id="bolt_pat" count="4" ref="bolt" var="i">
+        \\      <rotate axis="0 0 1" angle-expr="i * PI / 2"/>
+        \\      <translate x="15" y="0" z="0"/>
+        \\    </repeat>
+        \\
+        \\    <assembly id="clamp_asm" units="mm">
+        \\      <part id="base" ref="base_plate" grounded="true" material="al6061" color="#64748B"/>
+        \\      <part id="jaw"  ref="top_jaw"    material="steel" color="#334155" translate="5 -3 25"/>
+        \\      <part id="bolts" ref="bolt" pattern="bolt_pat" grounded="true" material="steel" color="#94A3B8"/>
+        \\
+        \\      <mate-connector id="mc_base_axis" part="base" origin="0 0 8" z-axis="0 0 1"/>
+        \\      <mate-connector id="mc_jaw_axis"  part="jaw"  origin="0 0 0" z-axis="0 0 1"/>
+        \\
+        \\      <mate id="m_conc" type="concentric" a="mc_base_axis" b="mc_jaw_axis"/>
+        \\      <mate id="m_dist" type="distance"   a="base:top_face" b="jaw:bottom_face" value="ref(gap)" anti-aligned="true"/>
+        \\
+        \\      <probe id="p_gap"   type="min-distance" a="base" b="jaw"/>
+        \\      <probe id="p_clash" type="interference" a="base" b="jaw"/>
+        \\    </assembly>
+        \\  </body>
+        \\  <exports>
+        \\    <tessellate target="clamp_asm"/>
+        \\  </exports>
+        \\</cdml>
+    ;
+
+    try std.testing.expectEqual(@as(u32, 0), cdml_eval_document(asm_doc.ptr, asm_doc.len));
+    try std.testing.expect(cdml_get_active_solid() != 0);
+    try std.testing.expect(get_positions_len() > 0);
+    try std.testing.expect(get_triangle_part_ids_len() > 0);
+
+    // Verify proximity probes: base top is Z=8, jaw bottom mated at distance gap=4 -> Z=12 -> min_distance ~= 4.0, interference == 0
+    var gap_val: f64 = -1.0;
+    try std.testing.expectEqual(@as(u32, 0), cdml_get_probe_value("p_gap".ptr, 5, &gap_val));
+    try std.testing.expectApproxEqAbs(@as(f64, 4.0), gap_val, 0.25);
+
+    var clash_val: f64 = -1.0;
+    try std.testing.expectEqual(@as(u32, 0), cdml_get_probe_value("p_clash".ptr, 7, &clash_val));
+    try std.testing.expectEqual(@as(f64, 0.0), clash_val);
+
+    // Verify BOM JSON groups 4 bolts cleanly and computes mass_g
+    const bom_ptr = cdml_get_bom_json_ptr() orelse return error.MissingBomJson;
+    const bom_json = bom_ptr[0..cdml_get_bom_json_len()];
+    try std.testing.expect(std.mem.indexOf(u8, bom_json, "\"assembly_id\":\"clamp_asm\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bom_json, "\"total_parts\":3") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bom_json, "\"total_instances\":6") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bom_json, "\"qty\":4") != null);
+
+    // Verify Assembly JSON & zero-re-eval explode trails
+    try std.testing.expectEqual(@as(u32, 0), cdml_assembly_set_explode(1.0));
+    const asm_ptr = cdml_get_assembly_json_ptr() orelse return error.MissingAsmJson;
+    const asm_json = asm_ptr[0..cdml_get_assembly_json_len()];
+    try std.testing.expect(std.mem.indexOf(u8, asm_json, "\"explode_factor\":1.0000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, asm_json, "\"trails\":[{\"instance_id\":") != null);
+    try std.testing.expectEqual(@as(u32, 0), cdml_assembly_set_explode(0.0));
+
+    // Verify Multi-Body STEP AP214 assembly structure
+    const step_len = solid_export_step(cdml_get_active_solid());
+    try std.testing.expect(step_len > 200);
+    const step_ptr = get_step_ptr() orelse return error.MissingStepPtr;
+    const step_txt = step_ptr[0..get_step_len()];
+    try std.testing.expect(std.mem.indexOf(u8, step_txt, "NEXT_ASSEMBLY_USAGE_OCCURRENCE") != null);
+    try std.testing.expect(std.mem.indexOf(u8, step_txt, "ITEM_DEFINED_TRANSFORMATION") != null);
+    try std.testing.expect(std.mem.indexOf(u8, step_txt, "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION") != null);
+
+    // Verify per-part STL export
+    const p0_stl = cdml_export_part_stl(0, 1);
+    try std.testing.expect(p0_stl > 84);
+
+    // Verify per-part distinct ANSI31 section hatching (SVG + 2D PNG + 3D cutaway PNG)
+    try std.testing.expectEqual(@as(u32, 0), section_slice_active_svg(0, 0, 10, 0, 1, 0, 2.0, 45.0, 1, 0, 0));
+    const sec_svg_ptr = get_hlr_ptr() orelse return error.MissingSectionSvg;
+    const sec_svg = sec_svg_ptr[0..get_hlr_len()];
+    try std.testing.expect(std.mem.indexOf(u8, sec_svg, "data-part=\"0\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sec_svg, "data-part=\"1\"") != null);
+
+    try std.testing.expectEqual(@as(u32, 0), section_render_active_image(0, 0, 10, 0, 1, 0, 2.0, 45.0, 1, 320, 240, 2));
+    try std.testing.expect(get_render_len() > 200);
+
+    try std.testing.expectEqual(@as(u32, 0), hlr_render_active_cutaway_image(1, -1, 0.75, 0, 0, 1, 0, 0, 10, 0, 1, 0, 2.0, 45.0, 320, 240, 2, HlrMod.EDGE_ALL_PART, HlrRaster.FLAG_SHADED));
+    try std.testing.expect(get_render_len() > 200);
+
+    // Verify parametric cdml_set_var updates assembly cleanly with zero leak
+    try std.testing.expectEqual(@as(u32, 0), cdml_set_var("gap".ptr, 3, 10.0));
+    try std.testing.expectEqual(@as(u32, 0), cdml_get_probe_value("p_gap".ptr, 5, &gap_val));
+    try std.testing.expectApproxEqAbs(@as(f64, 10.0), gap_val, 0.25);
+
+    // Verify <compose> preserves all layers as multi-part assembly instances
+    const comp_doc =
+        \\<cdml version="1.1" units="mm">
+        \\  <body>
+        \\    <sketch id="s1" chart="XY"><wire id="w1" closed="true" role="outer"><polyline pts="0 0; 10 0; 10 10; 0 10"/></wire></sketch>
+        \\    <brep id="b1"><sweep id="sw1" sketch="s1" cap-ends="true"><trajectory><translate x="0" y="0" z-expr="5 * v"/></trajectory></sweep></brep>
+        \\    <brep id="b2"><sweep id="sw2" sketch="s1" cap-ends="true"><trajectory><translate x="0" y="0" z-expr="5 * v"/></trajectory></sweep></brep>
+        \\    <compose id="c1">
+        \\      <layer id="outer_shell" role="shell" ref="b1"/>
+        \\      <layer id="inner_core"  role="core"  ref="b2" translate="0 0 6"/>
+        \\    </compose>
+        \\  </body>
+        \\  <exports><tessellate target="c1"/></exports>
+        \\</cdml>
+    ;
+    try std.testing.expectEqual(@as(u32, 0), cdml_eval_document(comp_doc.ptr, comp_doc.len));
+    const cbom_ptr = cdml_get_bom_json_ptr() orelse return error.MissingComposeBom;
+    const cbom = cbom_ptr[0..cdml_get_bom_json_len()];
+    try std.testing.expect(std.mem.indexOf(u8, cbom, "\"total_parts\":2") != null);
 }

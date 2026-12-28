@@ -210,18 +210,23 @@ export class OpenCadMcpSession {
       }
       this.model = m;
       const chk = m.exports.check();
-      return {
-        text: compactJson({
-          ok: chk.pass,
-          V: chk.V,
-          F: chk.F,
-          openE: chk.openE,
-          nmE: chk.nmE,
-          vol: round2(chk.signedVolume),
-          bbox: chk.bbox.map(round2),
-          fixed: repaired,
-        }),
+      const bom = m.exports.bom();
+      const payload: Record<string, any> = {
+        ok: chk.pass,
+        V: chk.V,
+        F: chk.F,
+        openE: chk.openE,
+        nmE: chk.nmE,
+        vol: round2(chk.signedVolume),
+        bbox: chk.bbox.map(round2),
+        fixed: repaired,
       };
+      if (bom) {
+        payload.parts = bom.total_parts;
+        payload.inst = bom.total_instances;
+        payload.dof = bom.total_dof;
+      }
+      return { text: compactJson(payload) };
     }
 
     if (name === 'cad_tweak') {
@@ -315,6 +320,11 @@ export class OpenCadMcpSession {
         const png = this.model.exports.toSection({ format: 'png', mode: 'cutaway3d', plane, offset, view, width, height }) as Uint8Array;
         fs.writeFileSync(outPath, png);
         bytesWritten = png.length;
+      } else if (format === 'bom') {
+        const bom = this.model.exports.bom();
+        const txt = JSON.stringify(bom ?? { assembly_id: null, parts: [] }, null, 2);
+        fs.writeFileSync(outPath, txt, 'utf8');
+        bytesWritten = txt.length;
       } else {
         return { isError: true, text: compactJson({ ok: false, msg: `unsupported format ${format}` }) };
       }

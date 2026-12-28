@@ -2888,6 +2888,18 @@ uint32_t cdml_get_eval_telemetry_json(uint32_t* out_ptr, uint32_t* out_len);
 const uint8_t* cdml_get_eval_telemetry_json_ptr(void);
 size_t cdml_get_eval_telemetry_json_len(void);
 
+/* ------------------------------------------------------------------------- */
+/* Multi-Part Assemblies: BOM, Instance Table, Explode & Per-Part Exports    */
+/* ------------------------------------------------------------------------- */
+const uint8_t* cdml_get_bom_json_ptr(void);
+size_t cdml_get_bom_json_len(void);
+const uint8_t* cdml_get_assembly_json_ptr(void);
+size_t cdml_get_assembly_json_len(void);
+uint32_t cdml_assembly_set_explode(float factor);
+uint32_t cdml_export_part_stl(uint32_t instance_idx, uint32_t binary);
+const uint16_t* get_triangle_part_ids_ptr(void);
+uint32_t get_triangle_part_ids_len(void);
+
 #ifdef __cplusplus
 }
 #endif

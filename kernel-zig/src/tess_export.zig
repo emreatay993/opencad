@@ -947,57 +947,17 @@ fn storeStepOutput(out_items: []const u8) u32 {
     return @intCast(full_len);
 }
 
-/// Generates non-truncating, topologically welded ISO-10303-21 STEP AP214 format with:
-/// - Coplanar face merging + inner hole bounds (`FACE_OUTER_BOUND` + `FACE_BOUND`)
-/// - Analytic `CYLINDRICAL_SURFACE` + exact `CIRCLE` rim `EDGE_CURVE`s on cylindrical features & fillets
-/// - Exact bilinear `B_SPLINE_SURFACE_WITH_KNOTS` merging on smooth curved/Dual-Contouring quads
-/// - Tier-2 dynamic heap spillover (> 1 MiB) so large STEP models never truncate
-pub fn solid_export_step(solid_h: u64, out_buf: *std.ArrayList(u8)) u32 {
-    _ = getSolidMesh(solid_h);
-    if (surface_brep.solid_brep_store.getPtr(solid_h)) |mut_mesh| {
-        cleanMeshSlivers(mut_mesh);
-    }
-    const mesh = getSolidMesh(solid_h) orelse return 0;
-    const alloc = memory.getAllocator();
-
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    defer arena.deinit();
-    const tmp = arena.allocator();
-
-    out_buf.clearRetainingCapacity();
-
-    out_buf.appendSlice(alloc,
-        \\ISO-10303-21;
-        \\HEADER;
-        \\FILE_DESCRIPTION(('OpenCAD Pure-Math B-Rep Model'),'2;1');
-        \\FILE_NAME('model.step','2026-11-03',('OpenCAD'),('DeepMind'),'OpenCAD Math Kernel','OpenCAD','');
-        \\FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
-        \\ENDSEC;
-        \\DATA;
-        \\#1 = APPLICATION_CONTEXT('core data for automotive mechanical design processes');
-        \\#2 = APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#1);
-        \\#3 = PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');
-        \\#4 = PRODUCT_CONTEXT('',#1,'mechanical');
-        \\#5 = PRODUCT('OpenCAD_Part','OpenCAD_Part','',(#4));
-        \\#6 = PRODUCT_DEFINITION_FORMATION('','',#5);
-        \\#7 = PRODUCT_DEFINITION('design','',#6,#3);
-        \\#8 = PRODUCT_DEFINITION_SHAPE('','',#7);
-        \\#9 = MANIFOLD_SOLID_BREP('Solid_1',#11);
-        \\#10 = ( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#12)) GLOBAL_UNIT_ASSIGNED_CONTEXT((#13,#14,#15)) REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY') );
-        \\#12 = UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-05),#13,'distance_accuracy_value','confusion accuracy');
-        \\#13 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );
-        \\#14 = ( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) );
-        \\#15 = ( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() );
-        \\#16 = CARTESIAN_POINT('',(0.0,0.0,0.0));
-        \\#17 = DIRECTION('',(0.0,0.0,1.0));
-        \\#18 = DIRECTION('',(1.0,0.0,0.0));
-        \\#19 = AXIS2_PLACEMENT_3D('',#16,#17,#18);
-        \\#20 = ADVANCED_BREP_SHAPE_REPRESENTATION('OpenCAD_Rep',(#19,#9),#10);
-        \\#21 = SHAPE_DEFINITION_REPRESENTATION(#8,#20);
-        \\#22 = PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#5));
-        \\
-    ) catch return 0;
-
+/// Internal helper emitting welded analytic faces + CLOSED_SHELL for one BRepSolid.
+/// Returns the STEP entity ID of the emitted CLOSED_SHELL (0 on error) and advances `next_ent_ptr`.
+fn emitStepClosedShell(
+    alloc: std.mem.Allocator,
+    tmp: std.mem.Allocator,
+    mesh: *const BRepSolid,
+    out_buf: *std.ArrayList(u8),
+    next_ent_ptr: *usize,
+    shell_id_override: ?usize,
+    shell_name: []const u8,
+) usize {
     // 1. Weld coincident 3D vertices (1e-5 mm grid)
     const raw_v_count = mesh.vertices.items.len;
     if (raw_v_count == 0 or mesh.indices.items.len < 3) return 0;
@@ -2287,7 +2247,7 @@ pub fn solid_export_step(solid_h: u64, out_buf: *std.ArrayList(u8)) u32 {
     @memset(cp_ids, 0);
     @memset(vp_ids, 0);
 
-    var next_ent: usize = 30;
+    var next_ent: usize = next_ent_ptr.*;
     for (welded_verts.items, 0..) |v, idx| {
         if (!used_vert[idx]) continue;
         const cp_id = next_ent;
@@ -2555,14 +2515,271 @@ pub fn solid_export_step(solid_h: u64, out_buf: *std.ArrayList(u8)) u32 {
         face_ids.append(tmp, id_face) catch return 0;
     }
 
-    // 10. Emit #11 = CLOSED_SHELL('Shell_1', (#...)) referencing all emitted ADVANCED_FACE entities
-    out_buf.appendSlice(alloc, "#11 = CLOSED_SHELL('Shell_1',(") catch return 0;
+    // 10. Emit CLOSED_SHELL referencing all emitted ADVANCED_FACE entities
+    const shell_id: usize = shell_id_override orelse blk: {
+        const sid = next_ent;
+        next_ent += 1;
+        break :blk sid;
+    };
+    out_buf.print(alloc, "#{d} = CLOSED_SHELL('{s}',(", .{ shell_id, shell_name }) catch return 0;
     for (face_ids.items, 0..) |fid, idx| {
         if (idx > 0) out_buf.appendSlice(alloc, ",") catch return 0;
         out_buf.print(alloc, "#{d}", .{fid}) catch return 0;
     }
     out_buf.appendSlice(alloc, "));\n") catch return 0;
+    next_ent_ptr.* = next_ent;
+    return shell_id;
+}
+
+/// Generates non-truncating, topologically welded ISO-10303-21 STEP AP214 format with:
+/// - Coplanar face merging + inner hole bounds (`FACE_OUTER_BOUND` + `FACE_BOUND`)
+/// - Analytic `CYLINDRICAL_SURFACE` + exact `CIRCLE` rim `EDGE_CURVE`s on cylindrical features & fillets
+/// - Exact bilinear `B_SPLINE_SURFACE_WITH_KNOTS` merging on smooth curved/Dual-Contouring quads
+/// - Tier-2 dynamic heap spillover (> 1 MiB) so large STEP models never truncate
+pub fn solid_export_step(solid_h: u64, out_buf: *std.ArrayList(u8)) u32 {
+    _ = getSolidMesh(solid_h);
+    if (surface_brep.solid_brep_store.getPtr(solid_h)) |mut_mesh| {
+        cleanMeshSlivers(mut_mesh);
+    }
+    const mesh = getSolidMesh(solid_h) orelse return 0;
+    const alloc = memory.getAllocator();
+
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const tmp = arena.allocator();
+
+    out_buf.clearRetainingCapacity();
+
+    out_buf.appendSlice(alloc,
+        \\ISO-10303-21;
+        \\HEADER;
+        \\FILE_DESCRIPTION(('OpenCAD Pure-Math B-Rep Model'),'2;1');
+        \\FILE_NAME('model.step','2026-12-28',('OpenCAD'),('OpenCAD'),'OpenCAD Math Kernel','OpenCAD','');
+        \\FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
+        \\ENDSEC;
+        \\DATA;
+        \\#1 = APPLICATION_CONTEXT('core data for automotive mechanical design processes');
+        \\#2 = APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#1);
+        \\#3 = PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');
+        \\#4 = PRODUCT_CONTEXT('',#1,'mechanical');
+        \\#5 = PRODUCT('OpenCAD_Part','OpenCAD_Part','',(#4));
+        \\#6 = PRODUCT_DEFINITION_FORMATION('','',#5);
+        \\#7 = PRODUCT_DEFINITION('design','',#6,#3);
+        \\#8 = PRODUCT_DEFINITION_SHAPE('','',#7);
+        \\#9 = MANIFOLD_SOLID_BREP('Solid_1',#11);
+        \\#10 = ( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#12)) GLOBAL_UNIT_ASSIGNED_CONTEXT((#13,#14,#15)) REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY') );
+        \\#12 = UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-05),#13,'distance_accuracy_value','confusion accuracy');
+        \\#13 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );
+        \\#14 = ( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) );
+        \\#15 = ( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() );
+        \\#16 = CARTESIAN_POINT('',(0.0,0.0,0.0));
+        \\#17 = DIRECTION('',(0.0,0.0,1.0));
+        \\#18 = DIRECTION('',(1.0,0.0,0.0));
+        \\#19 = AXIS2_PLACEMENT_3D('',#16,#17,#18);
+        \\#20 = ADVANCED_BREP_SHAPE_REPRESENTATION('OpenCAD_Rep',(#19,#9),#10);
+        \\#21 = SHAPE_DEFINITION_REPRESENTATION(#8,#20);
+        \\#22 = PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#5));
+        \\
+    ) catch return 0;
+
+    var next_ent: usize = 30;
+    if (emitStepClosedShell(alloc, tmp, mesh, out_buf, &next_ent, 11, "Shell_1") == 0) return 0;
     out_buf.appendSlice(alloc, "ENDSEC;\nEND-ISO-10303-21;\n") catch return 0;
+
+    return storeStepOutput(out_buf.items);
+}
+
+pub const StepAssemblyInstance = struct {
+    id: []const u8,
+    ref_id: []const u8,
+    solid_handle: u64,
+    transform: [16]f32,
+};
+
+/// Generates a true ISO-10303-21 STEP AP214 multi-body assembly using
+/// PRODUCT, NEXT_ASSEMBLY_USAGE_OCCURRENCE, ITEM_DEFINED_TRANSFORMATION,
+/// and CONTEXT_DEPENDENT_SHAPE_REPRESENTATION with instanced analytic B-Rep prototypes.
+pub fn solid_export_step_assembly(
+    asm_name: []const u8,
+    instances: []const StepAssemblyInstance,
+    out_buf: *std.ArrayList(u8),
+) u32 {
+    if (instances.len == 0) return 0;
+    const alloc = memory.getAllocator();
+
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const tmp = arena.allocator();
+
+    out_buf.clearRetainingCapacity();
+
+    const safe_asm = if (asm_name.len > 0) asm_name else "OpenCAD_Assembly";
+    out_buf.print(alloc,
+        \\ISO-10303-21;
+        \\HEADER;
+        \\FILE_DESCRIPTION(('OpenCAD Multi-Part B-Rep Assembly'),'2;1');
+        \\FILE_NAME('assembly.step','2026-12-28',('OpenCAD'),('OpenCAD'),'OpenCAD Math Kernel','OpenCAD','');
+        \\FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));
+        \\ENDSEC;
+        \\DATA;
+        \\#1 = APPLICATION_CONTEXT('core data for automotive mechanical design processes');
+        \\#2 = APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#1);
+        \\#3 = PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');
+        \\#4 = PRODUCT_CONTEXT('',#1,'mechanical');
+        \\#5 = PRODUCT('{s}','{s}','',(#4));
+        \\#6 = PRODUCT_DEFINITION_FORMATION('','',#5);
+        \\#7 = PRODUCT_DEFINITION('design','',#6,#3);
+        \\#8 = PRODUCT_DEFINITION_SHAPE('','',#7);
+        \\#10 = ( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#12)) GLOBAL_UNIT_ASSIGNED_CONTEXT((#13,#14,#15)) REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY') );
+        \\#12 = UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-05),#13,'distance_accuracy_value','confusion accuracy');
+        \\#13 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );
+        \\#14 = ( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) );
+        \\#15 = ( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() );
+        \\#16 = CARTESIAN_POINT('',(0.0,0.0,0.0));
+        \\#17 = DIRECTION('',(0.0,0.0,1.0));
+        \\#18 = DIRECTION('',(1.0,0.0,0.0));
+        \\#19 = AXIS2_PLACEMENT_3D('',#16,#17,#18);
+        \\#20 = SHAPE_REPRESENTATION('{s}',(#19),#10);
+        \\#21 = SHAPE_DEFINITION_REPRESENTATION(#8,#20);
+        \\
+    , .{ safe_asm, safe_asm, safe_asm }) catch return 0;
+
+    var next_ent: usize = 30;
+
+    const ProtoInfo = struct {
+        solid_handle: u64,
+        prod_id: usize,
+        pd_id: usize,
+        rep_id: usize,
+    };
+    var protos: std.ArrayList(ProtoInfo) = .empty;
+    var all_prod_ids: std.ArrayList(usize) = .empty;
+    all_prod_ids.append(tmp, 5) catch return 0;
+
+    // 1. Emit each unique prototype solid once as its own PRODUCT + ADVANCED_BREP_SHAPE_REPRESENTATION
+    for (instances) |inst| {
+        var exists = false;
+        for (protos.items) |pr| {
+            if (pr.solid_handle == inst.solid_handle) {
+                exists = true;
+                break;
+            }
+        }
+        if (exists) continue;
+
+        _ = getSolidMesh(inst.solid_handle);
+        if (surface_brep.solid_brep_store.getPtr(inst.solid_handle)) |mut_mesh| {
+            cleanMeshSlivers(mut_mesh);
+        }
+        const mesh = getSolidMesh(inst.solid_handle) orelse continue;
+
+        const pname = if (inst.ref_id.len > 0) inst.ref_id else inst.id;
+        const shell_id = emitStepClosedShell(alloc, tmp, mesh, out_buf, &next_ent, null, pname);
+        if (shell_id == 0) continue;
+
+        const prod_id = next_ent;
+        const pdf_id = next_ent + 1;
+        const pd_id = next_ent + 2;
+        const pds_id = next_ent + 3;
+        const msb_id = next_ent + 4;
+        const rep_id = next_ent + 5;
+        const sdr_id = next_ent + 6;
+        next_ent += 7;
+
+        out_buf.print(alloc,
+            \\#{d} = PRODUCT('{s}','{s}','',(#4));
+            \\#{d} = PRODUCT_DEFINITION_FORMATION('','',#{d});
+            \\#{d} = PRODUCT_DEFINITION('design','',#{d},#3);
+            \\#{d} = PRODUCT_DEFINITION_SHAPE('','',#{d});
+            \\#{d} = MANIFOLD_SOLID_BREP('{s}',#{d});
+            \\#{d} = ADVANCED_BREP_SHAPE_REPRESENTATION('{s}',(#19,#{d}),#10);
+            \\#{d} = SHAPE_DEFINITION_REPRESENTATION(#{d},#{d});
+            \\
+        , .{
+            prod_id, pname, pname,
+            pdf_id,  prod_id,
+            pd_id,   pdf_id,
+            pds_id,  pd_id,
+            msb_id,  pname, shell_id,
+            rep_id,  pname, msb_id,
+            sdr_id,  pds_id, rep_id,
+        }) catch return 0;
+
+        protos.append(tmp, .{
+            .solid_handle = inst.solid_handle,
+            .prod_id = prod_id,
+            .pd_id = pd_id,
+            .rep_id = rep_id,
+        }) catch return 0;
+        all_prod_ids.append(tmp, prod_id) catch return 0;
+    }
+
+    if (protos.items.len == 0) return 0;
+
+    // 2. Link every placed instance via NEXT_ASSEMBLY_USAGE_OCCURRENCE + ITEM_DEFINED_TRANSFORMATION
+    for (instances, 0..) |inst, ii| {
+        var found_proto: ?ProtoInfo = null;
+        for (protos.items) |pr| {
+            if (pr.solid_handle == inst.solid_handle) {
+                found_proto = pr;
+                break;
+            }
+        }
+        const pr = found_proto orelse continue;
+
+        const m = inst.transform;
+        // Extract orthonormal placement basis from column-major 4x4 transform
+        const ox: f64 = m[12];
+        const oy: f64 = m[13];
+        const oz: f64 = m[14];
+        const z_raw = Vec3d.init(m[8], m[9], m[10]);
+        const z_dir = if (z_raw.length() > 1e-9) z_raw.normalize() else Vec3d.init(0, 0, 1);
+        const x_raw = Vec3d.init(m[0], m[1], m[2]);
+        const x_dir = if (x_raw.length() > 1e-9) x_raw.normalize() else Vec3d.init(1, 0, 0);
+
+        const id_pt = next_ent;
+        const id_dz = next_ent + 1;
+        const id_dx = next_ent + 2;
+        const id_ax = next_ent + 3;
+        const id_idt = next_ent + 4;
+        const id_nauo = next_ent + 5;
+        const id_pds = next_ent + 6;
+        const id_rr = next_ent + 7;
+        const id_cdsr = next_ent + 8;
+        next_ent += 9;
+
+        const occ_name = if (inst.id.len > 0) inst.id else "Part";
+        out_buf.print(alloc,
+            \\#{d} = CARTESIAN_POINT('',({d:.6},{d:.6},{d:.6}));
+            \\#{d} = DIRECTION('',({d:.6},{d:.6},{d:.6}));
+            \\#{d} = DIRECTION('',({d:.6},{d:.6},{d:.6}));
+            \\#{d} = AXIS2_PLACEMENT_3D('{s}',#{d},#{d},#{d});
+            \\#{d} = ITEM_DEFINED_TRANSFORMATION('',$,#19,#{d});
+            \\#{d} = NEXT_ASSEMBLY_USAGE_OCCURRENCE('{s}_{d}','{s}',$,#7,#{d},$);
+            \\#{d} = PRODUCT_DEFINITION_SHAPE('',$,#{d});
+            \\#{d} = ( REPRESENTATION_RELATIONSHIP('',$,#{d},#20) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{d}) SHAPE_REPRESENTATION_RELATIONSHIP() );
+            \\#{d} = CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{d},#{d});
+            \\
+        , .{
+            id_pt,   ox, oy, oz,
+            id_dz,   z_dir.x, z_dir.y, z_dir.z,
+            id_dx,   x_dir.x, x_dir.y, x_dir.z,
+            id_ax,   occ_name, id_pt, id_dz, id_dx,
+            id_idt,  id_ax,
+            id_nauo, occ_name, ii, occ_name, pr.pd_id,
+            id_pds,  id_nauo,
+            id_rr,   pr.rep_id, id_idt,
+            id_cdsr, id_rr, id_pds,
+        }) catch return 0;
+    }
+
+    const cat_id = next_ent;
+    out_buf.print(alloc, "#{d} = PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(", .{cat_id}) catch return 0;
+    for (all_prod_ids.items, 0..) |pid, pi| {
+        if (pi > 0) out_buf.append(alloc, ',') catch return 0;
+        out_buf.print(alloc, "#{d}", .{pid}) catch return 0;
+    }
+    out_buf.appendSlice(alloc, "));\nENDSEC;\nEND-ISO-10303-21;\n") catch return 0;
 
     return storeStepOutput(out_buf.items);
 }

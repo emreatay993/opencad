@@ -1933,6 +1933,31 @@ html, body, #app-container, #viewport-container {
   text-decoration: underline;
 }
 
+.view-explode-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.view-explode-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.view-explode-val {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.view-explode-slider {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .view-pop-label {
   font-family: var(--font-mono);
   font-size: 9.5px;

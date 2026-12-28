@@ -22,6 +22,9 @@ interface SdkModelLike {
     toThreeData(): any;
     check(): any;
     materials(): any;
+    bom?(): any;
+    assembly?(): any;
+    setExplode?(factor: number): any;
     probe(id: string): number;
     probeTriangle(triIndex: number): any;
     evalTelemetry(): any;
@@ -51,10 +54,12 @@ interface MeshSnapshot {
   positions: Float32Array<ArrayBuffer>;
   normals: Float32Array<ArrayBuffer>;
   indices: Uint32Array<ArrayBuffer>;
+  partIds?: Uint16Array<ArrayBuffer>;
   edgeVertices: Float32Array<ArrayBuffer>;
   vertexCount: number;
   triangleCount: number;
   solidId?: number;
+  assembly?: any;
   instanceTemplates?: Array<{
     positions: Float32Array<ArrayBuffer>;
     normals: Float32Array<ArrayBuffer>;
@@ -269,6 +274,7 @@ function toUnsharedSnapshot(threeData: any): MeshSnapshot | null {
   const positions = new Float32Array(threeData.positions.slice());
   const normals = new Float32Array(threeData.normals.slice());
   const indices = new Uint32Array(threeData.indices.slice());
+  const partIds = threeData.partIds && threeData.partIds.length > 0 ? new Uint16Array(threeData.partIds.slice()) : undefined;
   const edgeVertices = new Float32Array((threeData.edgeVertices || new Float32Array(0)).slice());
   const instanceTemplates = Array.isArray(threeData.instanceTemplates)
     ? threeData.instanceTemplates.map((t: any) => ({
@@ -283,12 +289,14 @@ function toUnsharedSnapshot(threeData: any): MeshSnapshot | null {
     positions,
     normals,
     indices,
+    partIds,
     edgeVertices,
     vertexCount: threeData.vertexCount ?? positions.length / 3,
     triangleCount: threeData.triangleCount ?? indices.length / 3,
     solidId: threeData.solidId,
     instanceTemplates,
     bbox,
+    assembly: threeData.assembly ?? null,
   };
 }
 
@@ -335,18 +343,21 @@ function packMeshTransfer(mesh: MeshSnapshot): { wire: Record<string, any>; tran
       instances: tpl.instances.buffer,
     };
   });
+  if (mesh.partIds) transfer.push(mesh.partIds.buffer);
   if (mesh.bbox) transfer.push(mesh.bbox.buffer);
   return {
     wire: {
       positions: mesh.positions.buffer,
       normals: mesh.normals.buffer,
       indices: mesh.indices.buffer,
+      partIds: mesh.partIds?.buffer,
       edgeVertices: mesh.edgeVertices.buffer,
       vertexCount: mesh.vertexCount,
       triangleCount: mesh.triangleCount,
       solidId: mesh.solidId,
       instanceTemplates: wireTemplates,
       bbox: mesh.bbox?.buffer,
+      assembly: mesh.assembly ?? null,
     },
     transfer,
   };
@@ -373,7 +384,13 @@ function readModelMeta(model: SdkModelLike, probeIds: string[]) {
   } catch {
     telemetry = null;
   }
-  return { probes, materials, telemetry };
+  let bom: any = null;
+  try {
+    bom = typeof model.exports.bom === 'function' ? model.exports.bom() : null;
+  } catch {
+    bom = null;
+  }
+  return { probes, materials, telemetry, bom };
 }
 
 self.onmessage = async (e: MessageEvent) => {
@@ -573,7 +590,7 @@ self.onmessage = async (e: MessageEvent) => {
       const vars = parseVarsFromXml(data.xml);
       const probeIds = parseProbesFromXml(data.xml);
       lastActiveProbeIds = probeIds;
-      const { probes, materials, telemetry } = readModelMeta(model, probeIds);
+      const { probes, materials, telemetry, bom } = readModelMeta(model, probeIds);
       const exportsList = parseExportsFromXml(data.xml);
 
       if (mesh) {
@@ -590,6 +607,7 @@ self.onmessage = async (e: MessageEvent) => {
             exports: exportsList,
             materials,
             telemetry,
+            bom,
             memoryMode: session.memoryMode,
             evalCount: session.evalCount,
             elapsedMs: performance.now() - t0,
@@ -608,10 +626,39 @@ self.onmessage = async (e: MessageEvent) => {
           exports: exportsList,
           materials,
           telemetry,
+          bom,
           memoryMode: session.memoryMode,
           evalCount: session.evalCount,
           elapsedMs: performance.now() - t0,
         });
+      }
+      return;
+    }
+
+    if (data.type === 'CDML_SET_EXPLODE') {
+      const reqId = data.requestId ?? 0;
+      if (!sdkSession || !sdkModel || typeof sdkModel.exports.setExplode !== 'function') {
+        self.postMessage({ type: 'CDML_EXPLODE_UPDATED', requestId: reqId, status: -1, mesh: null, assembly: null });
+        return;
+      }
+      const assembly = sdkModel.exports.setExplode(Number(data.factor ?? 0));
+      const threeData = sdkModel.exports.toThreeData();
+      const mesh = toUnsharedSnapshot(threeData);
+      if (mesh) {
+        const { wire, transfer } = packMeshTransfer(mesh);
+        self.postMessage(
+          {
+            type: 'CDML_EXPLODE_UPDATED',
+            requestId: reqId,
+            status: 0,
+            mesh: wire,
+            assembly,
+            evalCount: sdkSession.evalCount,
+          },
+          transfer
+        );
+      } else {
+        self.postMessage({ type: 'CDML_EXPLODE_UPDATED', requestId: reqId, status: 0, mesh: null, assembly, evalCount: sdkSession.evalCount });
       }
       return;
     }
@@ -655,7 +702,7 @@ self.onmessage = async (e: MessageEvent) => {
       const mesh = toUnsharedSnapshot(threeData);
       const requestedProbes = data.probeIds as string[] | undefined;
       const probeIds = requestedProbes && requestedProbes.length > 0 ? requestedProbes : lastActiveProbeIds;
-      const { probes, materials, telemetry } = readModelMeta(sdkModel, probeIds);
+      const { probes, materials, telemetry, bom } = readModelMeta(sdkModel, probeIds);
 
       if (mesh) {
         const { wire, transfer } = packMeshTransfer(mesh);
@@ -669,6 +716,7 @@ self.onmessage = async (e: MessageEvent) => {
             probes,
             materials,
             telemetry,
+            bom,
             memoryMode: session.memoryMode,
             evalCount: session.evalCount,
             elapsedMs: performance.now() - t0,

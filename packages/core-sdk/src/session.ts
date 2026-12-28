@@ -99,17 +99,91 @@ export interface InstanceTemplateData {
   instances: Float32Array;
 }
 
+export interface BomPartReport {
+  id: string;
+  ref: string;
+  material: string | null;
+  color: string | null;
+  qty: number;
+  grounded: boolean;
+  unit_volume_mm3: number;
+  volume_mm3: number;
+  mass_g: number | null;
+  bbox_min: [number, number, number];
+  bbox_max: [number, number, number];
+}
+
+export interface BomReport {
+  assembly_id: string;
+  solve_state: string;
+  total_dof: number;
+  iterations: number;
+  max_residual: number;
+  total_parts: number;
+  total_instances: number;
+  total_volume_mm3: number;
+  total_mass_g: number | null;
+  parts: BomPartReport[];
+}
+
+export interface AssemblyInstanceInfo {
+  index: number;
+  instance_id: number;
+  part_index: number;
+  proto_index: number;
+  id: string;
+  group_id: string;
+  ref: string;
+  material: string | null;
+  color: string | null;
+  grounded: boolean;
+  volume_mm3: number;
+  mass_g: number | null;
+  transform: number[];
+  bbox_min: [number, number, number];
+  bbox_max: [number, number, number];
+}
+
+export interface AssemblyMateInfo {
+  id: string;
+  type: string;
+  a: string;
+  b: string;
+  value: number;
+  anti_aligned: boolean;
+}
+
+export interface ExplodeTrailInfo {
+  instance_id: number;
+  start: [number, number, number];
+  end: [number, number, number];
+}
+
+export interface AssemblyReport {
+  assembly_id: string;
+  solve_state: string;
+  total_dof: number;
+  iterations: number;
+  max_residual: number;
+  explode_factor: number;
+  instances: AssemblyInstanceInfo[];
+  mates: AssemblyMateInfo[];
+  trails: ExplodeTrailInfo[];
+}
+
 export interface TessellationData {
   positions: Float32Array;
   normals: Float32Array;
   indices: Uint32Array;
   faceIds: BigUint64Array;
+  partIds?: Uint16Array;
   edgeVertices: Float32Array;
   bbox: [number, number, number, number, number, number];
   vertexCount: number;
   triangleCount: number;
   solidId?: number;
   instanceTemplates?: InstanceTemplateData[];
+  assembly?: AssemblyReport | null;
 }
 
 export interface ThreeMeshData extends TessellationData {
@@ -121,6 +195,7 @@ export interface OpenCadModelExports {
   toThreeData(): ThreeMeshData;
   toTessellation(): TessellationData;
   toStl(opts?: { binary?: boolean }): Uint8Array | string;
+  toPartStl(instanceIndex: number, opts?: { binary?: boolean }): Uint8Array | string;
   toStep(): string;
   toImage(opts?: ImageExportOptions): Uint8Array;
   toVector(opts?: VectorExportOptions): Promise<string | Uint8Array>;
@@ -129,6 +204,9 @@ export interface OpenCadModelExports {
   sectionViews(): any[];
   check(): MeshCheckReport;
   materials(): MaterialsReport;
+  bom(): BomReport | null;
+  assembly(): AssemblyReport | null;
+  setExplode(factor: number): AssemblyReport | null;
   probe(probeId: string): number;
   probeTriangle(triIndex: number): TriangleDifferentialProbe | null;
   evalTelemetry(): EvalTelemetryReport;
@@ -806,6 +884,7 @@ export class OpenCadModel {
       toThreeData: () => self.toThreeData(),
       toTessellation: () => self.toTessellation(),
       toStl: (opts) => self.toStl(opts),
+      toPartStl: (instanceIndex, opts) => self.toPartStl(instanceIndex, opts),
       toStep: () => self.toStep(),
       toImage: (opts) => self.toImage(opts),
       toVector: (opts) => self.toVector(opts),
@@ -814,6 +893,9 @@ export class OpenCadModel {
       sectionViews: () => self.sectionViews(),
       check: () => self.check(),
       materials: () => self.materials(),
+      bom: () => self.bom(),
+      assembly: () => self.assembly(),
+      setExplode: (factor) => self.setExplode(factor),
       probe: (probeId) => self.probe(probeId),
       probeTriangle: (triIndex) => self.probeTriangle(triIndex),
       evalTelemetry: () => self.evalTelemetry(),
@@ -944,6 +1026,61 @@ export class OpenCadModel {
     return JSON.parse(jsonStr) as MaterialsReport;
   }
 
+  /** Read structured Bill of Materials (BOM) for multi-part assemblies (null for single-part models). */
+  public bom(): BomReport | null {
+    this.assertOk('bom');
+    const api = this.session.wasmExports;
+    if (typeof api.cdml_get_bom_json_ptr !== 'function') return null;
+    const ptr = Number(api.cdml_get_bom_json_ptr());
+    const len = Number(api.cdml_get_bom_json_len());
+    if (!ptr || len === 0) return null;
+    try {
+      const jsonStr = this.dec.decode(new Uint8Array(this.session.memory.buffer, ptr, len).slice());
+      return JSON.parse(jsonStr) as BomReport;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Read solved multi-part assembly instances, 4x4 transforms, mates, and explode trails (null for single-part models). */
+  public assembly(): AssemblyReport | null {
+    this.assertOk('assembly');
+    const api = this.session.wasmExports;
+    if (typeof api.cdml_get_assembly_json_ptr !== 'function') return null;
+    const ptr = Number(api.cdml_get_assembly_json_ptr());
+    const len = Number(api.cdml_get_assembly_json_len());
+    if (!ptr || len === 0) return null;
+    try {
+      const jsonStr = this.dec.decode(new Uint8Array(this.session.memory.buffer, ptr, len).slice());
+      return JSON.parse(jsonStr) as AssemblyReport;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Apply an assembly explode factor (`0.0..4.0`) in-place without re-evaluating CDML. */
+  public setExplode(factor: number): AssemblyReport | null {
+    this.assertOk('setExplode');
+    const api = this.session.wasmExports;
+    if (typeof api.cdml_assembly_set_explode !== 'function') return null;
+    const rc = Number(api.cdml_assembly_set_explode(factor));
+    if (rc !== 0) throw new Error(`OpenCadModel.setExplode failed (code=0x${rc.toString(16)})`);
+    return this.assembly();
+  }
+
+  /** Export a single world-transformed assembly part instance to binary or ASCII STL (zero re-eval). */
+  public toPartStl(instanceIndex: number, opts: { binary?: boolean } = {}): Uint8Array | string {
+    this.assertOk('toPartStl');
+    const api = this.session.wasmExports;
+    const binary = opts.binary !== false;
+    if (typeof api.cdml_export_part_stl !== 'function') return binary ? new Uint8Array(0) : '';
+    const len = Number(api.cdml_export_part_stl(instanceIndex >>> 0, binary ? 1 : 0));
+    const ptr = Number(api.get_stl_ptr());
+    if (!ptr || len === 0) return binary ? new Uint8Array(0) : '';
+    const bytes = new Uint8Array(this.session.memory.buffer, ptr, len).slice();
+    return binary ? bytes : this.dec.decode(bytes);
+  }
+
   /** Extract 3D HLR part edge polylines for a given edgeMask & viewDir without re-eval. */
   public extractPartEdges(edgeMask = 0x0F, viewDir: [number, number, number] = [1, -1, 0.8]): Float32Array {
     this.assertOk('extractPartEdges');
@@ -1062,6 +1199,16 @@ export class OpenCadModel {
     const bbox: [number, number, number, number, number, number] =
       packBbox ?? (positions.length > 0 ? [minX, minY, minZ, maxX, maxY, maxZ] : [0, 0, 0, 0, 0, 0]);
 
+    let partIds: Uint16Array | undefined;
+    if (typeof api.get_triangle_part_ids_ptr === 'function' && typeof api.get_triangle_part_ids_len === 'function') {
+      const pPtr = Number(api.get_triangle_part_ids_ptr());
+      const pLen = Number(api.get_triangle_part_ids_len());
+      if (pPtr && pLen > 0) {
+        partIds = new Uint16Array(this.session.memory.buffer, pPtr, pLen).slice();
+      }
+    }
+    const assembly = this.assembly();
+
     const solidId = Number(this.activeSolid & 0xFFFFFFFFn);
 
     return {
@@ -1069,12 +1216,14 @@ export class OpenCadModel {
       normals,
       indices,
       faceIds,
+      partIds,
       edgeVertices,
       bbox,
       vertexCount: Math.floor(positions.length / 3) + packTotalVerts,
       triangleCount: Math.floor(indices.length / 3) + packTotalTris,
       solidId,
       instanceTemplates,
+      assembly,
     };
   }
 
@@ -1088,6 +1237,9 @@ export class OpenCadModel {
       tess.faceIds.buffer as ArrayBuffer,
       tess.edgeVertices.buffer as ArrayBuffer,
     ];
+    if (tess.partIds) {
+      transferables.push(tess.partIds.buffer as ArrayBuffer);
+    }
     if (tess.instanceTemplates) {
       for (const tpl of tess.instanceTemplates) {
         transferables.push(

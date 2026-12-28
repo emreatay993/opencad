@@ -13,6 +13,7 @@ const compact = @import("compact.zig");
 const topo_id = @import("../topo/topo_id.zig");
 const types = @import("types.zig");
 const xml = @import("xml.zig");
+pub const assembly = @import("assembly.zig");
 
 pub const XmlNode = xml.XmlNode;
 pub const XmlParser = xml.XmlParser;
@@ -196,6 +197,8 @@ pub const DocumentEvaluator = struct {
     active_material_id: ?[]const u8 = null,
     materials_json_buf: ?[]u8 = null,
     solids: std.StringHashMap(u64),
+    repeat_patterns: std.ArrayList(assembly.RepeatPattern),
+    assembly_state: assembly.AssemblyState = .{},
     owned_import_var_ids: std.ArrayList([]u8),
 
     // Variable index and constant mappings for autodiff evaluation
@@ -230,6 +233,8 @@ pub const DocumentEvaluator = struct {
             .active_material_id = null,
             .materials_json_buf = null,
             .solids = std.StringHashMap(u64).init(allocator),
+            .repeat_patterns = .empty,
+            .assembly_state = .{},
             .owned_import_var_ids = .empty,
             .var_indices = std.StringHashMap(u32).init(allocator),
             .var_values = .empty,
@@ -272,9 +277,16 @@ pub const DocumentEvaluator = struct {
         }
         for (self.owned_import_var_ids.items) |vid| self.allocator.free(vid);
         self.owned_import_var_ids.deinit(self.allocator);
+        for (self.repeat_patterns.items) |*rp| rp.deinit(self.allocator);
+        self.repeat_patterns.deinit(self.allocator);
+        self.assembly_state.deinit(self.allocator);
+        var freed_handles = std.AutoHashMap(u64, void).init(self.allocator);
+        defer freed_handles.deinit();
         var it_sol = self.solids.valueIterator();
         while (it_sol.next()) |sh| {
             const h = sh.*;
+            if (h == 0 or freed_handles.contains(h)) continue;
+            freed_handles.put(h, {}) catch {};
             if ((h >> 62) == 0b10) {
                 implicit_field.freeImplicitSolid(h);
             } else {
@@ -949,8 +961,8 @@ pub fn cdml_set_var(id_ptr: [*]const u8, id_len: usize, value_f64: f64) u32 {
                 } else |_| {}
             }
             ev.syncVarValues() catch {};
-    tess_export.freeDynamicExportBuffers();
-    ev.section_views.clearRetainingCapacity();
+            tess_export.freeDynamicExportBuffers();
+            ev.section_views.clearRetainingCapacity();
             setDiagnostic(types.ERR_ASSERT_VIOLATED, asrt.id, asrt.error_msg, asrt.line);
             return types.ERR_ASSERT_VIOLATED;
         }
@@ -1017,6 +1029,43 @@ pub fn cdml_get_eval_telemetry_json_len() usize {
     const ev = if (active_evaluator) |*e| e else return 0;
     if (ev.eval_telemetry_json_buf) |b| return b.len;
     return 0;
+}
+
+pub fn cdml_get_bom_json_ptr() ?[*]const u8 {
+    const ev = if (active_evaluator) |*e| e else return null;
+    if (ev.assembly_state.bom_json_buf) |b| {
+        if (b.len > 0) return b.ptr;
+    }
+    return null;
+}
+
+pub fn cdml_get_bom_json_len() usize {
+    const ev = if (active_evaluator) |*e| e else return 0;
+    if (ev.assembly_state.bom_json_buf) |b| return b.len;
+    return 0;
+}
+
+pub fn cdml_get_assembly_json_ptr() ?[*]const u8 {
+    const ev = if (active_evaluator) |*e| e else return null;
+    if (ev.assembly_state.assembly_json_buf) |b| {
+        if (b.len > 0) return b.ptr;
+    }
+    return null;
+}
+
+pub fn cdml_get_assembly_json_len() usize {
+    const ev = if (active_evaluator) |*e| e else return 0;
+    if (ev.assembly_state.assembly_json_buf) |b| return b.len;
+    return 0;
+}
+
+pub fn cdml_assembly_set_explode(factor: f32) u32 {
+    const ev = if (active_evaluator) |*e| e else return types.CDML_OK;
+    return assembly.setAssemblyExplode(ev, factor, true);
+}
+
+pub fn evaluateProbeNodePublic(ev: *DocumentEvaluator, node: *const XmlNode) u32 {
+    return evaluateProbeNode(ev, node);
 }
 
 fn rebuildEvalTelemetryJson(ev: *DocumentEvaluator) void {
@@ -1363,6 +1412,9 @@ pub fn executeBodyAndExports(ev: *DocumentEvaluator, skip_heavy_file_exports: bo
     ev.syncVarValues() catch {};
     tess_export.freeDynamicExportBuffers();
     ev.section_views.clearRetainingCapacity();
+    for (ev.repeat_patterns.items) |*rp| rp.deinit(alloc);
+    ev.repeat_patterns.clearRetainingCapacity();
+    ev.assembly_state.reset(alloc);
 
     // CDML v1.1: Pre-bind built-in global datum charts XY, XZ, YZ (zero boilerplate)
     if (!ev.charts.contains("XY")) {
@@ -1519,26 +1571,20 @@ pub fn executeBodyAndExports(ev: *DocumentEvaluator, skip_heavy_file_exports: bo
                 }
                 ev.active_solid_h = h;
             } else if (std.mem.eql(u8, child.tag, "repeat")) {
-                const rep_id = child.getAttr("id") orelse "repeat";
-                const ref_id = child.getAttr("ref") orelse "";
-                if (ev.solids.get(ref_id)) |ref_h| {
-                    ev.solids.put(rep_id, ref_h) catch {};
-                }
+                const status = assembly.evaluateRepeatNode(ev, child);
+                if (status != types.CDML_OK) return status;
             } else if (std.mem.eql(u8, child.tag, "compose")) {
-                const comp_id = child.getAttr("id") orelse "compose";
-                for (child.children.items) |layer| {
-                    if (std.mem.eql(u8, layer.tag, "layer")) {
-                        const role = layer.getAttr("role") orelse "shell";
-                        const ref_id = layer.getAttr("ref") orelse "";
-                        if (std.mem.eql(u8, role, "shell")) {
-                            if (ev.solids.get(ref_id)) |sh| {
-                                ev.solids.put(comp_id, sh) catch {};
-                            }
-                        }
-                    }
-                }
+                const status = assembly.evaluateComposeNode(ev, child);
+                if (status != types.CDML_OK) return status;
+            } else if (std.mem.eql(u8, child.tag, "assembly")) {
+                const status = assembly.evaluateAssemblyNode(ev, child);
+                if (status != types.CDML_OK) return status;
             } else if (std.mem.eql(u8, child.tag, "probe")) {
-                const status = evaluateProbeNode(ev, child);
+                const p_type = child.getAttr("type") orelse "";
+                const status = if (std.mem.eql(u8, p_type, "min-distance") or std.mem.eql(u8, p_type, "interference"))
+                    assembly.evaluateAssemblyProbeNode(ev, child)
+                else
+                    evaluateProbeNode(ev, child);
                 if (status != types.CDML_OK) return status;
             } else if (std.mem.eql(u8, child.tag, "section-view")) {
                 const status = evaluateSectionViewNode(ev, child);
@@ -1602,7 +1648,19 @@ pub fn executeBodyAndExports(ev: *DocumentEvaluator, skip_heavy_file_exports: bo
                 if (solid_h != 0) {
                     var out_buf: std.ArrayList(u8) = .empty;
                     defer out_buf.deinit(alloc);
-                    const step_len = tess_export.solid_export_step(solid_h, &out_buf);
+                    const step_len: u32 = if (ev.assembly_state.active and ev.assembly_state.instances.items.len > 0 and solid_h == ev.assembly_state.compound_solid_h) blk: {
+                        const step_insts = alloc.alloc(tess_export.StepAssemblyInstance, ev.assembly_state.instances.items.len) catch break :blk 0;
+                        defer alloc.free(step_insts);
+                        for (ev.assembly_state.instances.items, 0..) |inst, i| {
+                            step_insts[i] = .{
+                                .id = inst.id,
+                                .ref_id = inst.ref_id,
+                                .solid_handle = inst.solid_handle,
+                                .transform = inst.active_transform,
+                            };
+                        }
+                        break :blk tess_export.solid_export_step_assembly(ev.assembly_state.assembly_id orelse "OpenCAD_Assembly", step_insts, &out_buf);
+                    } else tess_export.solid_export_step(solid_h, &out_buf);
                     if (step_len == 0) {
                         setDiagnostic(types.ERR_XML_SYNTAX, target_id, "STEP export produced zero bytes", exp.line);
                     }

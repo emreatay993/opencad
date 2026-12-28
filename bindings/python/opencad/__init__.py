@@ -2423,6 +2423,18 @@ class OpenCadExports:
     def materials(self) -> Dict[str, Any]:
         return self._model.materials()
 
+    def bom(self) -> Optional[Dict[str, Any]]:
+        return self._model.bom()
+
+    def assembly(self) -> Optional[Dict[str, Any]]:
+        return self._model.assembly()
+
+    def set_explode(self, factor: float) -> Optional[Dict[str, Any]]:
+        return self._model.set_explode(factor)
+
+    def to_part_stl(self, instance_idx: int, *, binary: bool = True) -> Union[bytes, str]:
+        return self._model.to_part_stl(instance_idx, binary=binary)
+
     def probe(self, probe_id: str) -> float:
         return self._model.probe(probe_id)
 
@@ -2510,6 +2522,49 @@ class OpenCadModel:
         if not ptr or ln == 0:
             return {"active_material": None, "volume_mm3": 0.0, "mass_g": None, "materials": []}
         return json.loads(_read_mem_bytes(self.session._mem, self.session._store, ptr, ln).decode("utf-8"))
+
+    def bom(self) -> Optional[Dict[str, Any]]:
+        self._assert_ok("bom")
+        exp = self.session._exports
+        if "cdml_get_bom_json_ptr" not in exp:
+            return None
+        ptr = int(exp["cdml_get_bom_json_ptr"](self.session._store))
+        ln = int(exp["cdml_get_bom_json_len"](self.session._store))
+        if not ptr or ln == 0:
+            return None
+        return json.loads(_read_mem_bytes(self.session._mem, self.session._store, ptr, ln).decode("utf-8"))
+
+    def assembly(self) -> Optional[Dict[str, Any]]:
+        self._assert_ok("assembly")
+        exp = self.session._exports
+        if "cdml_get_assembly_json_ptr" not in exp:
+            return None
+        ptr = int(exp["cdml_get_assembly_json_ptr"](self.session._store))
+        ln = int(exp["cdml_get_assembly_json_len"](self.session._store))
+        if not ptr or ln == 0:
+            return None
+        return json.loads(_read_mem_bytes(self.session._mem, self.session._store, ptr, ln).decode("utf-8"))
+
+    def set_explode(self, factor: float) -> Optional[Dict[str, Any]]:
+        self._assert_ok("set_explode")
+        exp = self.session._exports
+        if "cdml_assembly_set_explode" not in exp:
+            return None
+        rc = int(exp["cdml_assembly_set_explode"](self.session._store, float(factor)))
+        if rc != 0:
+            raise RuntimeError(f"cdml_assembly_set_explode failed (0x{rc:x})")
+        return self.assembly()
+
+    def to_part_stl(self, instance_idx: int, *, binary: bool = True) -> Union[bytes, str]:
+        self._assert_ok("to_part_stl")
+        exp = self.session._exports
+        st = self.session._store
+        if "cdml_export_part_stl" not in exp:
+            return b"" if binary else ""
+        ln = int(exp["cdml_export_part_stl"](st, int(instance_idx), 1 if binary else 0))
+        ptr = int(exp["get_stl_ptr"](st))
+        raw = _read_mem_bytes(self.session._mem, st, ptr, ln) if (ptr and ln > 0) else b""
+        return raw if binary else raw.decode("utf-8", errors="replace")
 
     def to_tessellation(self) -> Dict[str, Any]:
         self._assert_ok("to_tessellation")

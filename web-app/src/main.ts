@@ -274,6 +274,9 @@ async function initApp() {
   const viewPopover = document.getElementById('view-popover');
   const chkViewSection = document.getElementById('chk-view-section') as HTMLInputElement | null;
   const btnAdjustSection = document.getElementById('btn-adjust-section');
+  const viewExplodeSection = document.getElementById('view-explode-section');
+  const inputAssemblyExplode = document.getElementById('input-assembly-explode') as HTMLInputElement | null;
+  const viewExplodeVal = document.getElementById('view-explode-val');
   const btnScreenshot = document.getElementById('btn-screenshot');
   const btnCameraFit = document.getElementById('btn-camera-fit');
   const btnToggleGui = document.getElementById('btn-toggle-gui');
@@ -702,16 +705,36 @@ async function initApp() {
       fuelLimit: tel?.fuel_limit,
       budgetClamped: tel?.budget_clamped,
     });
-    if (res?.materials) {
+    if (res?.bom && res.bom.total_parts > 0) {
+      const b = res.bom;
+      captureModal?.setMass(b.total_mass_g, `${b.total_parts} parts (${b.total_instances} inst)`);
+      if (telemetryMass) {
+        const massPart = typeof b.total_mass_g === 'number' && Number.isFinite(b.total_mass_g)
+          ? ` · ${b.total_mass_g.toFixed(1)} g`
+          : '';
+        telemetryMass.textContent = `${b.total_parts} parts${massPart}`;
+        telemetryMass.style.display = '';
+      }
+    } else if (res?.materials) {
       const m = res.materials;
       captureModal?.setMass(m.mass_g, m.active_material);
       if (telemetryMass) {
         if (typeof m.mass_g === 'number' && Number.isFinite(m.mass_g)) {
           const mat = m.active_material ? ` (${m.active_material})` : '';
           telemetryMass.textContent = `${m.mass_g.toFixed(1)} g${mat}`;
+          telemetryMass.style.display = '';
         } else {
           telemetryMass.textContent = '';
+          telemetryMass.style.display = 'none';
         }
+      }
+    }
+    if (viewExplodeSection) {
+      const isAsm = Boolean(res?.mesh?.assembly?.instances?.length > 1 || (res?.bom && res.bom.total_instances > 1));
+      viewExplodeSection.style.display = isAsm ? 'flex' : 'none';
+      if (!isAsm && inputAssemblyExplode && viewExplodeVal) {
+        inputAssemblyExplode.value = '0';
+        viewExplodeVal.textContent = '0%';
       }
     }
   };
@@ -963,6 +986,35 @@ async function initApp() {
         });
       });
     });
+
+    if (inputAssemblyExplode) {
+      let explodeInFlight = false;
+      let pendingExplode: number | null = null;
+      const runExplode = async (pct: number) => {
+        if (viewExplodeVal) viewExplodeVal.textContent = `${Math.round(pct)}%`;
+        if (explodeInFlight) {
+          pendingExplode = pct;
+          return;
+        }
+        explodeInFlight = true;
+        try {
+          const res = await bridge.setAssemblyExplode(pct / 100);
+          if (res.status === 0 && res.mesh) {
+            viewer.meshManager.updateFromCdmlMesh(res.mesh);
+          }
+        } finally {
+          explodeInFlight = false;
+          if (pendingExplode !== null) {
+            const next = pendingExplode;
+            pendingExplode = null;
+            void runExplode(next);
+          }
+        }
+      };
+      inputAssemblyExplode.addEventListener('input', () => {
+        void runExplode(parseFloat(inputAssemblyExplode.value) || 0);
+      });
+    }
   }
 
   document.addEventListener('click', (e) => {

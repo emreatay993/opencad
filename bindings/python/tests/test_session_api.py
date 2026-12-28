@@ -1,5 +1,8 @@
+import os
 import unittest
 import opencad as cad
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
 SAMPLE_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <cdml version="1.1" units="mm">
@@ -136,6 +139,43 @@ class TestOpenCadStatefulSession(unittest.TestCase):
             self.assertEqual(m3.status, 0, m3.diagnostic)
             self.assertEqual(session.clear_count, prev_clears + 1)
             self.assertAlmostEqual(m3.exports.probe("vol"), 8000.0, delta=10.0)
+
+    def test_multipart_assembly_bom_explode_step_and_section(self):
+        asm_path = os.path.join(REPO_ROOT, "examples", "assemblies", "bolted_flange_clamp.cdml")
+        with open(asm_path, "r", encoding="utf-8") as f:
+            asm_xml = f.read()
+
+        with cad.OpenCad.initialize() as session:
+            m = session.cdml(asm_xml)
+            self.assertEqual(m.status, 0, m.diagnostic)
+            self.assertEqual(session.eval_count, 1)
+
+            bom = m.exports.bom()
+            self.assertIsNotNone(bom)
+            self.assertEqual(bom["assembly_id"], "flange_asm")
+            self.assertEqual(bom["total_parts"], 3)
+            self.assertEqual(bom["total_instances"], 6)
+            self.assertGreater(bom["total_mass_g"], 50.0)
+
+            self.assertAlmostEqual(m.exports.probe("clamp_clearance"), 1.5, delta=0.25)
+            self.assertEqual(m.exports.probe("clamp_clash"), 0.0)
+
+            step = m.exports.to_step()
+            self.assertIn("NEXT_ASSEMBLY_USAGE_OCCURRENCE", step)
+            self.assertIn("ITEM_DEFINED_TRANSFORMATION", step)
+            self.assertIn("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION", step)
+
+            p0_stl = m.exports.to_part_stl(0, binary=True)
+            self.assertGreater(len(p0_stl), 84)
+
+            sec_svg = m.exports.to_section(format="svg", plane="XZ", offset=0.0)
+            self.assertIn('data-part="0"', sec_svg)
+            self.assertIn('data-part="1"', sec_svg)
+
+            exp_asm = m.exports.set_explode(1.0)
+            self.assertIsNotNone(exp_asm)
+            self.assertGreater(len(exp_asm["trails"]), 0)
+            self.assertEqual(session.eval_count, 1)
 
 
 if __name__ == "__main__":
