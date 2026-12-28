@@ -558,10 +558,9 @@ pub const BRepSolid = struct {
         return .{};
     }
 
-    /// Computes exact enclosed volume via the discrete Divergence Theorem:
+    /// Computes discrete enclosed volume via the Divergence Theorem over the triangle mesh:
     /// V = | (1/6) * sum_t p0_t . (p1_t x p2_t) |
-    pub fn computeEnclosedVolume(self: *const BRepSolid) f64 {
-        if (self.exact_volume_override) |vol| return vol;
+    pub fn computeDiscreteMeshVolume(self: *const BRepSolid) f64 {
         const tri_count = self.indices.items.len / 3;
         var sum6: f64 = 0.0;
         for (0..tri_count) |t| {
@@ -575,6 +574,13 @@ pub const BRepSolid = struct {
             sum6 += p0.dot(p1.cross(p2));
         }
         return @abs(sum6) / 6.0;
+    }
+
+    /// Computes exact enclosed volume (returning analytical quadrature override when available,
+    /// otherwise discrete Divergence Theorem over the triangle mesh).
+    pub fn computeEnclosedVolume(self: *const BRepSolid) f64 {
+        if (self.exact_volume_override) |vol| return vol;
+        return self.computeDiscreteMeshVolume();
     }
 
     /// Verifies 2-manifold edge incidence (every undirected edge shared by exactly 2 triangles) (§10.3)
@@ -1748,6 +1754,116 @@ fn evalSectionBlendScalar(
     };
 }
 
+/// Computes exact analytical 2D area and centroid of a closed profile loop by adding exact
+/// circular-arc segment area corrections (`(asin(h) - h*sqrt(1 - h^2)) / k^2`) on curved edges
+/// to the Shoelace polygon area.
+fn computeExactLoopAreaAndCentroid(pts: []const ProfileEdgeSample2D) struct { area: f64, cu: f64, cv: f64 } {
+    const n = pts.len;
+    if (n < 3) return .{ .area = 0.0, .cu = 0.0, .cv = 0.0 };
+    var poly_a2: f64 = 0.0;
+    var mu_acc: f64 = 0.0;
+    var mv_acc: f64 = 0.0;
+    for (0..n) |i| {
+        const a = pts[i];
+        const b = pts[(i + 1) % n];
+        const cr = a.u * b.v - b.u * a.v;
+        poly_a2 += cr;
+        mu_acc += (a.u + b.u) * cr;
+        mv_acc += (a.v + b.v) * cr;
+    }
+    const poly_area = 0.5 * poly_a2;
+    if (@abs(poly_area) < 1e-12) return .{ .area = 0.0, .cu = 0.0, .cv = 0.0 };
+    const orient_sign: f64 = if (poly_area >= 0.0) 1.0 else -1.0;
+
+    var total_area = @abs(poly_area);
+    var total_mu = (mu_acc / 6.0) * orient_sign;
+    var total_mv = (mv_acc / 6.0) * orient_sign;
+
+    for (0..n) |i| {
+        const prev = pts[(i + n - 1) % n];
+        const a = pts[i];
+        const b = pts[(i + 1) % n];
+        const next = pts[(i + 2) % n];
+        const k = 0.5 * (a.curvature_2d + b.curvature_2d);
+        if (k <= 1e-6) continue;
+        const du = b.u - a.u;
+        const dv = b.v - a.v;
+        const len = @sqrt(du * du + dv * dv);
+        const h = 0.5 * k * len;
+        if (len <= 1e-12 or h >= 0.999) continue;
+        const seg_area = (std.math.asin(h) - h * @sqrt(@max(0.0, 1.0 - h * h))) / (k * k);
+        const turn1 = (a.u - prev.u) * dv - (a.v - prev.v) * du;
+        const turn2 = du * (next.v - b.v) - dv * (next.u - b.u);
+        const bulge_sign: f64 = if ((turn1 + turn2) * orient_sign >= 0.0) 1.0 else -1.0;
+        const dA = bulge_sign * seg_area;
+        const mid_u = 0.5 * (a.u + b.u);
+        const mid_v = 0.5 * (a.v + b.v);
+        total_area += dA;
+        total_mu += dA * mid_u;
+        total_mv += dA * mid_v;
+    }
+
+    if (total_area <= 1e-12) return .{ .area = 0.0, .cu = 0.0, .cv = 0.0 };
+    return .{
+        .area = total_area,
+        .cu = total_mu / total_area,
+        .cv = total_mv / total_area,
+    };
+}
+
+/// Computes exact Pappus-Guldinus / Green-theorem volume for a single-section rigid SE(3) sweep
+/// (extrusions, helices, axisymmetric revolves) using exact curvature-corrected profile area and
+/// exact infinitesimal rotational+translational sweep velocity (zero polygonal chord loss).
+fn computeExactRigidSweepVolume(
+    sec: MorphSection,
+    traj_steps: []const TrajectoryStep,
+    R_mats: []const Mat3d,
+) ?f64 {
+    if (traj_steps.len < 2 or sec.outer.points.len < 3) return null;
+    const outer_m = computeExactLoopAreaAndCentroid(sec.outer.points);
+    if (outer_m.area <= 1e-12) return null;
+
+    var net_area = outer_m.area;
+    var net_mu = outer_m.area * outer_m.cu;
+    var net_mv = outer_m.area * outer_m.cv;
+    for (sec.holes) |hl| {
+        const hm = computeExactLoopAreaAndCentroid(hl.points);
+        net_area -= hm.area;
+        net_mu -= hm.area * hm.cu;
+        net_mv -= hm.area * hm.cv;
+    }
+    if (net_area <= 1e-12) return null;
+    const cu = net_mu / net_area;
+    const cv = net_mv / net_area;
+    const c_body = sec.frame_p0.add(sec.frame_e1.scale(cu)).add(sec.frame_e2.scale(cv));
+    const n_chart = sec.frame_e1.cross(sec.frame_e2).normalize();
+
+    var vol_acc: f64 = 0.0;
+    for (0..traj_steps.len - 1) |k| {
+        const s0 = traj_steps[k];
+        const s1 = traj_steps[k + 1];
+        const d_ang = s1.angle_rad - s0.angle_rad;
+        const d_trans = s1.translation.sub(s0.translation);
+        const ax_len = s0.axis.length();
+        const ax = if (ax_len > 1e-12) s0.axis.scale(1.0 / ax_len) else Vec3d.init(0, 0, 1);
+
+        const mid_step = TrajectoryStep{
+            .v = 0.5 * (s0.v + s1.v),
+            .translation = s0.translation.add(s1.translation).scale(0.5),
+            .axis = ax,
+            .angle_rad = 0.5 * (s0.angle_rad + s1.angle_rad),
+        };
+        const R_mid = if (@abs(d_ang) > 1e-12) stepRotationMatrix(mid_step) else R_mats[k];
+        const c_rot = R_mid.mulVec(c_body);
+        const n_mid = R_mid.mulVec(n_chart);
+        const vel_rot = ax.cross(c_rot).scale(d_ang);
+        const ds_total = vel_rot.add(d_trans);
+        vol_acc += net_area * n_mid.dot(ds_total);
+    }
+    const v_exact = @abs(vol_acc);
+    return if (std.math.isFinite(v_exact) and v_exact > 1e-12) v_exact else null;
+}
+
 /// Unified SE(3)-transported bivariate morphing sweep / loft engine.
 /// Evaluates S(u, v) = R(v) * M(v) * C(u, v) + d(v) for K_sec >= 1 sections along K_traj >= 2 stations.
 /// Validates local regularity in the co-moving body frame (eliminating sin/cos interval wrapping),
@@ -2575,6 +2691,16 @@ pub fn sweepMorphingSE3(
             }
             for (solid.normals.items) |*n| {
                 n.* = n.scale(-1.0);
+            }
+        }
+
+        // Populate exact analytical sweep volume for un-booleaned single-section rigid SE(3) sweeps
+        if (K_sec == 1 and is_rigid_section and cap_ends and !traj_steps[0].use_explicit_frame) {
+            const disc_vol = @abs(signed_vol6) / 6.0;
+            if (computeExactRigidSweepVolume(sections[0], traj_steps, R_mats)) |ev_exact| {
+                if (disc_vol > 1e-9 and @abs(ev_exact - disc_vol) / ev_exact <= 0.05) {
+                    solid.exact_volume_override = ev_exact;
+                }
             }
         }
     }
@@ -7967,4 +8093,77 @@ test "balanced batch CSG preserves TopoIds, watertightness, and exact volume vs 
     while (it.next()) |k| {
         try std.testing.expect(bat_tids.contains(k.*));
     }
+}
+
+test "analytic sweep volume quadrature matches Pappus formula within 0.001%, enforces nominal radius, and clears on boolean" {
+    const allocator = std.testing.allocator;
+    const R: f64 = 12.0;
+    const r: f64 = 1.2;
+    const pitch: f64 = 8.0;
+    const turns: f64 = 6.0;
+    const n_prof: usize = 32;
+    var prof: [n_prof]ProfileEdgeSample2D = undefined;
+    for (0..n_prof) |i| {
+        const th = (@as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n_prof))) * 2.0 * std.math.pi;
+        prof[i] = .{
+            .u = R + r * @cos(th),
+            .v = r * @sin(th),
+            .curve_hash = 901,
+            .curvature_2d = 1.0 / r,
+        };
+    }
+
+    const n_st: usize = 145;
+    var steps: [n_st]TrajectoryStep = undefined;
+    for (0..n_st) |k| {
+        const fv = @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(n_st - 1));
+        steps[k] = .{
+            .v = fv,
+            .translation = Vec3d.init(0, 0, pitch * turns * fv),
+            .axis = Vec3d.init(0, 0, 1),
+            .angle_rad = 2.0 * std.math.pi * turns * fv,
+        };
+    }
+
+    const h_coil = try sweepProfileLoopsSE3(
+        allocator, 910, 911,
+        Vec3d.init(0, 0, 0), Vec3d.init(1, 0, 0), Vec3d.init(0, 0, 1),
+        .{ .wire_id = "wire", .is_hole = false, .points = &prof }, &[_]ProfileLoop2D{}, &steps, true,
+    );
+    defer solid_free(h_coil);
+
+    const mesh = solid_brep_store.getPtr(h_coil).?;
+    const exact_pappus = 2.0 * std.math.pi * std.math.pi * turns * R * r * r; // 2046.5611686 mm^3
+    try std.testing.expect(mesh.exact_volume_override != null);
+    const rel_err = @abs(mesh.computeEnclosedVolume() - exact_pappus) / exact_pappus;
+    try std.testing.expect(rel_err < 1e-5);
+
+    // Guardrail D4: every profile vertex must lie at exact nominal radius r (zero r_eff inflation)
+    for (0..n_prof) |i| {
+        const vtx = mesh.vertices.items[i];
+        const dist_r = @sqrt((vtx.x - R) * (vtx.x - R) + vtx.z * vtx.z);
+        try std.testing.expectApproxEqAbs(r, dist_r, 1e-6);
+    }
+
+    // Verify exact_volume_override is cleared after a CSG boolean
+    const box_pts = [_]ProfileEdgeSample2D{
+        .{ .u = -20, .v = -20, .curve_hash = 920 },
+        .{ .u = 20, .v = -20, .curve_hash = 921 },
+        .{ .u = 20, .v = 20, .curve_hash = 922 },
+        .{ .u = -20, .v = 20, .curve_hash = 923 },
+    };
+    const box_steps = [_]TrajectoryStep{
+        .{ .v = 0, .translation = Vec3d.init(0, 0, 0), .axis = Vec3d.init(0, 0, 1), .angle_rad = 0 },
+        .{ .v = 1, .translation = Vec3d.init(0, 0, 10), .axis = Vec3d.init(0, 0, 1), .angle_rad = 0 },
+    };
+    const h_box = try sweepProfileLoopsSE3(
+        allocator, 924, 925,
+        Vec3d.init(0, 0, 0), Vec3d.init(1, 0, 0), Vec3d.init(0, 1, 0),
+        .{ .wire_id = "box", .is_hole = false, .points = &box_pts }, &[_]ProfileLoop2D{}, &box_steps, true,
+    );
+    defer solid_free(h_box);
+    const h_diff = solid_boolean(1, h_coil, h_box);
+    defer solid_free(h_diff);
+    try std.testing.expect(h_diff != 0);
+    try std.testing.expect(solid_brep_store.getPtr(h_diff).?.exact_volume_override == null);
 }

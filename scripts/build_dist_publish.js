@@ -95,10 +95,16 @@ try {
 function stageWasmBinary(srcPath, destPath, isShared) {
   if (hasWasmOpt) {
     const flags = isShared
-      ? '-Oz --enable-simd --enable-bulk-memory --enable-threads'
-      : '-Oz --enable-simd --enable-bulk-memory';
+      ? '-Oz --enable-simd --enable-bulk-memory --enable-threads --enable-sign-ext --enable-nontrapping-float-to-int'
+      : '-Oz --enable-simd --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int';
     try {
       execSync(`wasm-opt ${flags} "${srcPath}" -o "${destPath}"`, { stdio: 'inherit' });
+      const raw = fs.readFileSync(destPath);
+      const mod = new WebAssembly.Module(raw);
+      const memImports = WebAssembly.Module.imports(mod).filter((i) => i.kind === 'memory');
+      if (isShared && memImports.length === 0) {
+        throw new Error('Shared WASM binary lost imported memory section after wasm-opt');
+      }
       return;
     } catch (err) {
       console.warn(`[dist-publish] wasm-opt failed on ${path.basename(srcPath)}, falling back to raw binary:`, err.message);

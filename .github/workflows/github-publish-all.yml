@@ -53,12 +53,22 @@ jobs:
           cd kernel-zig
           zig build -Doptimize=ReleaseFast -Dstrip=true
 
-      - name: Optional Binaryen wasm-opt -Oz Check
+      - name: Optimize Production WASM Binaries with Binaryen wasm-opt -Oz (Preserving ReleaseFast Hot Loops)
         run: |
           if ! command -v wasm-opt >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y binaryen || true
           fi
-          wasm-opt --version || echo "wasm-opt not available; using stripped Zig ReleaseFast output"
+          if command -v wasm-opt >/dev/null 2>&1; then
+            wasm-opt --version
+            wasm-opt -Oz --enable-simd --enable-bulk-memory --enable-threads --enable-sign-ext --enable-nontrapping-float-to-int \
+              kernel-zig/zig-out/bin/cad_kernel.wasm -o kernel-zig/zig-out/bin/cad_kernel.wasm
+            cp kernel-zig/zig-out/bin/cad_kernel.wasm kernel-zig/zig-out/bin/cad_core.wasm
+            wasm-opt -Oz --enable-simd --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int \
+              kernel-zig/zig-out/bin/cad_kernel_single.wasm -o kernel-zig/zig-out/bin/cad_kernel_single.wasm
+            ls -lh kernel-zig/zig-out/bin/cad_kernel*.wasm
+          else
+            echo "wasm-opt not available; using stripped Zig ReleaseFast output"
+          fi
 
       - name: Sync Fresh WASM Binaries & Build Core SDK + Kernel SDK
         run: |

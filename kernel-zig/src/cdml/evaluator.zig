@@ -208,6 +208,8 @@ pub const DocumentEvaluator = struct {
 
     active_solid_h: u64 = 0,
     last_tess_solid_h: u64 = 0,
+    doc_chord_tol: f64 = 0.05,
+    doc_angle_tol: f64 = 0.1,
     owned_compact_xml: ?[]u8 = null,
 
     pub fn init(allocator: std.mem.Allocator) DocumentEvaluator {
@@ -1080,10 +1082,16 @@ fn rebuildEvalTelemetryJson(ev: *DocumentEvaluator) void {
     else
         0;
     var tri_count: usize = 0;
+    var vol_mm3: f64 = 0.0;
+    var mesh_vol_mm3: f64 = 0.0;
+    var has_analytic_vol = false;
     const solid_h = if (ev.last_tess_solid_h != 0) ev.last_tess_solid_h else ev.active_solid_h;
     if (solid_h != 0) {
         if (tess_export.getSolidMesh(solid_h)) |mesh| {
             tri_count = mesh.indices.items.len / 3;
+            vol_mm3 = mesh.computeEnclosedVolume();
+            mesh_vol_mm3 = mesh.computeDiscreteMeshVolume();
+            has_analytic_vol = (mesh.exact_volume_override != null);
         }
     }
 
@@ -1091,13 +1099,16 @@ fn rebuildEvalTelemetryJson(ev: *DocumentEvaluator) void {
     defer out.deinit(alloc);
     out.print(
         alloc,
-        "{{\"fuel_used\":{d},\"fuel_limit\":{d},\"budget_clamped\":{s},\"triangle_count\":{d},\"max_output_triangles\":{d},\"solver\":{{\"params\":{d},\"residuals\":{d},\"rank\":{d},\"dof\":{d},\"iterations\":{d}}},\"asserts\":[",
+        "{{\"fuel_used\":{d},\"fuel_limit\":{d},\"budget_clamped\":{s},\"triangle_count\":{d},\"max_output_triangles\":{d},\"volume_mm3\":{d:.6},\"mesh_volume_mm3\":{d:.6},\"analytic_volume\":{s},\"solver\":{{\"params\":{d},\"residuals\":{d},\"rank\":{d},\"dof\":{d},\"iterations\":{d}}},\"asserts\":[",
         .{
             fuel_used,
             fuel_limit,
             if (config.budget_clamped) "true" else "false",
             tri_count,
             config.runtime.max_output_triangles,
+            vol_mm3,
+            mesh_vol_mm3,
+            if (has_analytic_vol) "true" else "false",
             ev.last_solver_params,
             ev.last_solver_residuals,
             ev.last_solver_rank,
@@ -1415,6 +1426,27 @@ pub fn executeBodyAndExports(ev: *DocumentEvaluator, skip_heavy_file_exports: bo
     for (ev.repeat_patterns.items) |*rp| rp.deinit(alloc);
     ev.repeat_patterns.clearRetainingCapacity();
     ev.assembly_state.reset(alloc);
+
+    // Pre-scan <exports><tessellate chord-tol angle-tol> so curve and sweep sampling honors user tolerances
+    ev.doc_chord_tol = @floatCast(config.runtime.default_chord_tol_mm);
+    ev.doc_angle_tol = @floatCast(config.runtime.default_angle_tol_rad);
+    if (root.findChild("exports")) |exp_pre| {
+        for (exp_pre.children.items) |exp| {
+            if (std.mem.eql(u8, exp.tag, "tessellate")) {
+                if (exp.getAttr("chord-tol") orelse exp.getAttr("linear_deflection")) |c| {
+                    if (std.fmt.parseFloat(f64, c)) |v| {
+                        if (v > 1e-4 and v <= 10.0) ev.doc_chord_tol = v;
+                    } else |_| {}
+                }
+                if (exp.getAttr("angle-tol") orelse exp.getAttr("angular_deflection")) |a| {
+                    if (std.fmt.parseFloat(f64, a)) |v| {
+                        if (v > 1e-3 and v <= 1.5) ev.doc_angle_tol = v;
+                    } else |_| {}
+                }
+                break;
+            }
+        }
+    }
 
     // CDML v1.1: Pre-bind built-in global datum charts XY, XZ, YZ (zero boilerplate)
     if (!ev.charts.contains("XY")) {
@@ -2152,7 +2184,42 @@ fn evaluateSketchNode(ev: *DocumentEvaluator, node: *const XmlNode) u32 {
                 };
                 defer v_comp.deinit();
 
-                const n_samples: usize = 32;
+                var n_samples: usize = 32;
+                if (cv_node.getAttr("samples")) |s_attr| {
+                    if (std.fmt.parseInt(usize, s_attr, 10)) |sv| {
+                        n_samples = std.math.clamp(sv, 8, 128);
+                    } else |_| {}
+                } else if (w_node.children.items.len == 1 and (ev.doc_chord_tol < 0.04 or ev.doc_angle_tol < 0.08)) {
+                    // Curvature-adaptive sampling for single-curve closed loops at exact nominal radius
+                    // (keeps multi-segment gear/airfoil wires compact and preserves WASM memory bounds)
+                    var arc_len: f64 = 0.0;
+                    var max_k: f64 = 0.0;
+                    const n_probe: usize = 8;
+                    const dp = (t1 - t0) / @as(f64, @floatFromInt(n_probe));
+                    const eps_p = 1e-5 * (t1 - t0);
+                    for (0..n_probe) |pi| {
+                        const tp = t0 + (@as(f64, @floatFromInt(pi)) + 0.5) * dp;
+                        const d_in = [_]autodiff.Dual{autodiff.Dual.variable(tp, true)};
+                        const ud = u_comp.evalDual(&d_in);
+                        const vd = v_comp.evalDual(&d_in);
+                        const spd = @sqrt(ud.der * ud.der + vd.der * vd.der);
+                        arc_len += spd * dp;
+                        if (spd > 1e-9) {
+                            const d_p = [_]autodiff.Dual{autodiff.Dual.variable(tp + eps_p, true)};
+                            const d_m = [_]autodiff.Dual{autodiff.Dual.variable(tp - eps_p, true)};
+                            const udd = (u_comp.evalDual(&d_p).der - u_comp.evalDual(&d_m).der) / (2.0 * eps_p);
+                            const vdd = (v_comp.evalDual(&d_p).der - v_comp.evalDual(&d_m).der) / (2.0 * eps_p);
+                            const kp = @abs(ud.der * vdd - vd.der * udd) / (spd * spd * spd);
+                            if (kp > max_k) max_k = kp;
+                        }
+                    }
+                    if (max_k > 1e-5 and arc_len > 1e-6) {
+                        const n_chord_f = @ceil(arc_len * @sqrt(max_k / (8.0 * @max(1e-4, ev.doc_chord_tol))));
+                        const n_ang_f = @ceil((arc_len * max_k) / @max(0.13, ev.doc_angle_tol));
+                        const n_req: usize = @intFromFloat(std.math.clamp(@max(n_chord_f, n_ang_f), 32.0, 48.0));
+                        n_samples = n_req;
+                    }
+                }
                 const dt = (t1 - t0) / @as(f64, @floatFromInt(n_samples));
                 for (0..n_samples) |s_idx| {
                     const t_val = t0 + @as(f64, @floatFromInt(s_idx)) * dt;
@@ -2716,8 +2783,25 @@ fn buildSweepOrLoftSolid(
         }
 
         const clamped_span = if (std.math.isFinite(angle_span)) @min(angle_span, 256.0 * std.math.pi) else 0.0;
-        // Adaptive angular v-subdivision: <= pi/12 (15 deg = 24 segments per full turn)
-        const auto_stations: usize = @as(usize, @intFromFloat(@ceil(clamped_span / (std.math.pi / 12.0)))) + 1;
+        // Adaptive angular v-subdivision honoring document chord-tol:
+        // stays at 24/turn (pi/12) for small radii or coarse tolerance, refining up to 48/turn (pi/24)
+        // when wide-radius helical sweeps exceed doc_chord_tol sagitta.
+        var max_sweep_r: f64 = 0.0;
+        if (sections.items.len > 0) {
+            const sec0 = sections.items[0];
+            for (sec0.outer.points) |pt| {
+                const pw = sec0.frame_p0.add(sec0.frame_e1.scale(pt.u)).add(sec0.frame_e2.scale(pt.v));
+                const r_xy = @sqrt(pw.x * pw.x + pw.y * pw.y);
+                if (r_xy > max_sweep_r) max_sweep_r = r_xy;
+            }
+        }
+        var dtheta_step: f64 = std.math.pi / 12.0;
+        if (max_sweep_r > 1.0 and ev.doc_chord_tol < 0.045) {
+            const cos_h = std.math.clamp(1.0 - ev.doc_chord_tol / max_sweep_r, -1.0, 1.0);
+            const chord_dtheta = 2.0 * std.math.acos(cos_h);
+            dtheta_step = std.math.clamp(chord_dtheta, std.math.pi / 24.0, std.math.pi / 12.0);
+        }
+        const auto_stations: usize = @as(usize, @intFromFloat(@ceil(clamped_span / dtheta_step))) + 1;
         const min_morph_st: usize = if (sections.items.len > 1) @max(@as(usize, 41), 10 * (sections.items.len - 1) + 1) else if (has_scale) 17 else 2;
         const n_stations: usize = if (explicit_stations) |s|
             @min(max_budget_stations, @max(@as(usize, 2), s))

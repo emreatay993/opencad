@@ -293,14 +293,35 @@ fn refineCurvedMeshToTolerance(solid: *BRepSolid, chord_tol: f32, angle_tol: f32
     const c_tol: f64 = if (chord_tol > 1e-5) @floatCast(chord_tol) else 0.05;
     const a_tol: f64 = if (angle_tol > 1e-5) @floatCast(angle_tol) else 0.1;
 
-    // Only subdivide when caller requests strict refinement and mesh fits comfortably in buffer
-    if (c_tol >= 0.0199 and a_tol >= 0.0299) return false;
+    // Only subdivide compact curved meshes when caller requests strict tolerance (< 0.025 mm)
+    if (c_tol >= 0.025 and a_tol >= 0.04) return false;
     const orig_tri_count = solid.indices.items.len / 3;
-    if (orig_tri_count == 0 or orig_tri_count > 2048) return false;
+    const max_refine_tris: usize = @min(@as(usize, 2048), @as(usize, config.runtime.max_output_triangles) / 4);
+    if (orig_tri_count == 0 or orig_tri_count > max_refine_tris) return false;
 
     const alloc = solid.allocator;
 
-    // Pass 1: identify every undirected edge needing subdivision and create one shared midpoint vertex per edge
+    // Count exact vertex-index edge incidence so we ONLY split smooth interior edges shared by
+    // exactly 2 triangles with identical vertex indices (strictly prevents T-junctions across
+    // normal-split crease boundaries between curved side walls and flat caps).
+    var vert_edge_counts = std.AutoHashMap(u64, u8).init(alloc);
+    defer vert_edge_counts.deinit();
+    for (0..orig_tri_count) |t| {
+        const vi0 = solid.indices.items[t * 3 + 0];
+        const vi1 = solid.indices.items[t * 3 + 1];
+        const vi2 = solid.indices.items[t * 3 + 2];
+        inline for ([3][2]u32{ .{ vi0, vi1 }, .{ vi1, vi2 }, .{ vi2, vi0 } }) |ep| {
+            const ek = surface_brep.makeEdgeKey(ep[0], ep[1]);
+            const gop = vert_edge_counts.getOrPut(ek) catch return false;
+            if (!gop.found_existing) {
+                gop.value_ptr.* = 1;
+            } else {
+                gop.value_ptr.* +|= 1;
+            }
+        }
+    }
+
+    // Pass 1: identify every smooth interior undirected edge needing subdivision and create one shared midpoint vertex per edge
     var split_edges = std.AutoHashMap(u64, u32).init(alloc);
     defer split_edges.deinit();
 
@@ -325,6 +346,8 @@ fn refineCurvedMeshToTolerance(solid: *BRepSolid, chord_tol: f32, angle_tol: f32
         for (0..3) |ei| {
             const ea = edges[ei][0];
             const eb = edges[ei][1];
+            const ekey = surface_brep.makeEdgeKey(ea, eb);
+            if ((vert_edge_counts.get(ekey) orelse 0) != 2) continue;
             const pa = pts[ei][0];
             const pb = pts[ei][1];
             const na = nrms[ei][0];
@@ -334,7 +357,6 @@ fn refineCurvedMeshToTolerance(solid: *BRepSolid, chord_tol: f32, angle_tol: f32
             const ang = std.math.acos(std.math.clamp(na.dot(nb), -1.0, 1.0));
             if (sagitta <= c_tol and ang <= a_tol) continue;
 
-            const ekey = surface_brep.makeEdgeKey(ea, eb);
             if (!split_edges.contains(ekey)) {
                 const n_mid = na.add(nb).normalize();
                 const sag = 0.125 * edge_len * edge_len * curv.k_max;
